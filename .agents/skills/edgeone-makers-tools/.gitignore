@@ -1,0 +1,31 @@
+node_modules/
+.DS_Store
+*.log
+.env
+.env.*
+.git
+eval
+
+# Claude Code local config
+.claude/
+skills/.claude/
+
+# Internal docs (research, plans, reports)
+docs/
+
+# Export script and output
+scripts/export-clean.sh
+edgeone-makers-tools-clean/
+
+# Local Claude publication tooling
+/scripts/build-claude-package.mjs
+/scripts/build-claude-package.test.mjs
+/scripts/lib/claude-distribution.mjs
+
+# EdgeOne Makers hook signal log and state
+.edgeone/signal-log.jsonl
+
+# Tencent Cloud EdgeOne
+.env
+.edgeone/*
+.tef_dist/*

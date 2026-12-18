@@ -1,151 +1,130 @@
-import { getLinks, saveLinks } from "../_storage.js";
-import { requireAuth } from "../_auth.js";
+import crypto from "node:crypto";
+import { getDb, mapLinkRow, rpcFirst, LINK_COLUMNS } from "../_db.js";
+import { requireAdmin } from "../_auth.js";
+import { fetchFaviconForUrl, runLimited } from "../_favicon.js";
+import { HttpError, json, readJson, router } from "../_http.js";
+import { parse, linkCreateSchema, linkUpdateSchema } from "../_validation.js";
 
-function inferAvatarType(rawAvatar, specifiedType) {
-  if (specifiedType === "gravatar" || specifiedType === "blob") return specifiedType;
-  if (!rawAvatar) return specifiedType || "gravatar";
-  const str = String(rawAvatar).trim();
-  if (/\/avatar\/([a-f0-9]{32,64})/i.test(str)) return "gravatar";
-  if (str.includes("@")) return "gravatar";
-  if (/^[1-9]\d{4,11}$/.test(str)) return "gravatar";
-  if (/^[a-f0-9]{32,64}$/i.test(str)) return "gravatar";
-  if (str.startsWith("avatars/") || str.startsWith("favicons/")) return "blob";
-  return specifiedType || (str.startsWith("http://") || str.startsWith("https://") ? "url" : "gravatar");
+function inferAvatarType(data) {
+  if (data.avatarType) return data.avatarType;
+  const raw = String(data.avatar || data.avatarUrl || "").trim();
+  if (!raw) return "gravatar";
+  if (raw.startsWith("uploads/") || raw.startsWith("avatars/") || raw.startsWith("favicons/")) return "blob";
+  if (/^https?:\/\//i.test(raw) && !/\/avatar\/[a-f0-9]{32,64}/i.test(raw) && !raw.includes("@")) return "url";
+  return "gravatar";
 }
 
-export async function onRequestGet(context) {
-  const { request } = context;
-  const auth = await requireAuth(context);
-  if (!auth.authorized) {
-    return auth.response;
-  }
-
-  try {
-    const links = await getLinks();
-    return Response.json({ links });
-  } catch (err) {
-    return Response.json({ error: err.message }, { status: 500 });
-  }
+function qs(request) {
+  const url = new URL(request.url);
+  return {
+    q: url.searchParams.get("q") || "",
+    status: url.searchParams.get("status") || "",
+    limit: Number(url.searchParams.get("limit") || 100),
+    offset: Number(url.searchParams.get("offset") || 0)
+  };
 }
 
-export async function onRequestPost(context) {
-  const { request } = context;
-  const auth = await requireAuth(context);
-  if (!auth.authorized) {
-    return auth.response;
-  }
+export const onRequest = router(
+  {
+    GET: async (context) => {
+      const { q, status, limit, offset } = qs(context.request);
+      const result = await rpcFirst(context.authData.db, "list_admin_links", {
+        p_q: q,
+        p_status: status,
+        p_limit: limit,
+        p_offset: offset
+      });
+      return result || { total: 0, links: [] };
+    },
 
-  try {
-    const data = await request.json();
-    if (!data.title || !data.url) {
-      return Response.json({ error: "Title and URL are required" }, { status: 400 });
+    POST: async (context) => {
+      const body = await readJson(context.request);
+
+      if (body.action === "cache-favicons") {
+        const db = context.authData.db;
+        let query = db.from("links").select("id,url");
+        if (Array.isArray(body.ids) && body.ids.length) query = query.in("id", body.ids);
+        const { data: links, error } = await query;
+        if (error) throw error;
+        const updates = await runLimited(links || [], 4, async (link) => {
+          const icon = await fetchFaviconForUrl(link.url);
+          return { id: link.id, favicon: icon.key };
+        });
+        const count = await rpcFirst(db, "update_link_favicons", { p_updates: updates });
+        return { success: true, count, message: `已缓存 ${count} 个网站图标` };
+      }
+
+      const data = parse(linkCreateSchema, body);
+      const id = data.id || `link-${crypto.randomUUID()}`;
+      const now = new Date().toISOString();
+      const row = {
+        id,
+        title: data.title,
+        author: data.author || "",
+        protocol: data.protocol || "https://",
+        url: data.url,
+        description: data.description || "",
+        avatar_type: inferAvatarType(data),
+        avatar: data.avatar || "",
+        avatar_url: data.avatarUrl || "",
+        favicon: data.favicon || "",
+        status: data.status || "active",
+        pinned: Boolean(data.pinned),
+        sort_order: typeof data.order === "number" ? data.order : 0,
+        created_at: now,
+        updated_at: now
+      };
+      const { data: created, error } = await context.authData.db
+        .from("links")
+        .insert(row)
+        .select(LINK_COLUMNS)
+        .single();
+      if (error) throw error;
+      return json({ success: true, link: mapLinkRow(created) }, { status: 201 });
+    },
+
+    PUT: async (context) => {
+      const data = parse(linkUpdateSchema, await readJson(context.request));
+      const patch = { updated_at: new Date().toISOString() };
+      const map = {
+        title: "title",
+        author: "author",
+        protocol: "protocol",
+        url: "url",
+        description: "description",
+        avatar: "avatar",
+        avatarUrl: "avatar_url",
+        favicon: "favicon",
+        status: "status",
+        pinned: "pinned",
+        order: "sort_order"
+      };
+      for (const [key, column] of Object.entries(map)) {
+        if (data[key] !== undefined) patch[column] = data[key];
+      }
+      if (data.avatarType !== undefined) patch.avatar_type = data.avatarType;
+      const { data: updated, error } = await context.authData.db
+        .from("links")
+        .update(patch)
+        .eq("id", data.id)
+        .select(LINK_COLUMNS)
+        .single();
+      if (error) throw error;
+      return { success: true, link: mapLinkRow(updated) };
+    },
+
+    DELETE: async (context) => {
+      const id = new URL(context.request.url).searchParams.get("id");
+      if (!id) throw new HttpError(400, "Missing link ID");
+      const { data, error } = await context.authData.db
+        .from("links")
+        .delete()
+        .eq("id", id)
+        .select("id");
+      if (error) throw error;
+      if (!data?.length) throw new HttpError(404, "Link not found");
+      return { success: true, deletedId: id };
     }
-
-    const links = await getLinks();
-    const newId = data.id || `link-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
-
-    const rawAvatar = (data.avatar ? data.avatar.trim() : "") || (data.avatarUrl ? data.avatarUrl.trim() : "");
-    const avatarType = inferAvatarType(rawAvatar, data.avatarType);
-
-    const newLink = {
-      id: newId,
-      title: data.title.trim(),
-      author: data.author ? data.author.trim() : "",
-      protocol: data.protocol || "https://",
-      url: data.url.trim(),
-      description: data.description ? data.description.trim() : "",
-      avatarType,
-      avatar: rawAvatar,
-      avatarUrl: data.avatarUrl || "",
-      favicon: data.favicon ? data.favicon.trim() : "",
-      status: data.status || "active", // active | hidden
-      pinned: Boolean(data.pinned || data.isTop),
-      order: typeof data.order === "number" ? data.order : links.length + 1,
-      createdAt: Date.now(),
-      updatedAt: Date.now()
-    };
-
-    links.push(newLink);
-    await saveLinks(links);
-
-    return Response.json({ success: true, link: newLink }, { status: 201 });
-  } catch (err) {
-    return Response.json({ error: err.message }, { status: 500 });
-  }
-}
-
-export async function onRequestPut(context) {
-  const { request } = context;
-  const auth = await requireAuth(context);
-  if (!auth.authorized) {
-    return auth.response;
-  }
-
-  try {
-    const data = await request.json();
-
-    // Support batch update
-    if (Array.isArray(data.links)) {
-      await saveLinks(data.links);
-      return Response.json({ success: true, count: data.links.length, links: data.links });
-    }
-
-    const { id } = data;
-    if (!id) {
-      return Response.json({ error: "Missing link ID" }, { status: 400 });
-    }
-
-    const links = await getLinks();
-    const index = links.findIndex((item) => item.id === id);
-    if (index === -1) {
-      return Response.json({ error: "Link not found" }, { status: 404 });
-    }
-
-    const rawAvatar = typeof data.avatar !== "undefined"
-      ? String(data.avatar).trim()
-      : (typeof data.avatarUrl !== "undefined" ? String(data.avatarUrl).trim() : links[index].avatar || links[index].avatarUrl || "");
-    const avatarType = inferAvatarType(rawAvatar, data.avatarType || links[index].avatarType);
-
-    links[index] = {
-      ...links[index],
-      ...data,
-      avatarType,
-      pinned: typeof data.pinned !== "undefined" ? Boolean(data.pinned) : (typeof data.isTop !== "undefined" ? Boolean(data.isTop) : Boolean(links[index].pinned || links[index].isTop)),
-      id, // Preserve original id
-      updatedAt: Date.now()
-    };
-
-    await saveLinks(links);
-    return Response.json({ success: true, link: links[index] });
-  } catch (err) {
-    return Response.json({ error: err.message }, { status: 500 });
-  }
-}
-
-export async function onRequestDelete(context) {
-  const { request } = context;
-  const auth = await requireAuth(context);
-  if (!auth.authorized) {
-    return auth.response;
-  }
-
-  try {
-    const url = new URL(request.url);
-    const id = url.searchParams.get("id");
-    if (!id) {
-      return Response.json({ error: "Missing link ID" }, { status: 400 });
-    }
-
-    const links = await getLinks();
-    const filtered = links.filter((item) => item.id !== id);
-
-    if (filtered.length === links.length) {
-      return Response.json({ error: "Link not found" }, { status: 404 });
-    }
-
-    await saveLinks(filtered);
-    return Response.json({ success: true, deletedId: id });
-  } catch (err) {
-    return Response.json({ error: err.message }, { status: 500 });
-  }
-}
+  },
+  { auth: requireAdmin }
+);

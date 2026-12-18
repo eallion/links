@@ -1,192 +1,216 @@
-import { getSettings, saveSettings } from "../_storage.js";
+import { getDb, getSettings, rpcFirst } from "../_db.js";
 import {
   hashPassword,
   verifyPassword,
-  generateToken,
+  issueToken,
+  issueTwoFactorToken,
+  verifyTwoFactorToken,
+  issueChallengeToken,
+  verifyChallengeToken,
   requireAuth,
-  generateTurnstileTicket,
-  verifyTurnstileTicket
+  getAccountById,
+  getAccountByUsername,
+  mapAccount,
+  mapPasskey,
+  publicAccount,
+  verifyTurnstile,
+  PASSKEY_COLUMNS
 } from "../_auth.js";
+import { verifyTotp } from "../_totp.js";
+import {
+  getWebAuthnConfig,
+  createAuthenticationOptions,
+  verifyAuthentication
+} from "../_webauthn.js";
+import { HttpError, readJson, router } from "../_http.js";
+import { loginSchema, parse, usernameSchema } from "../_validation.js";
 
-async function verifyTurnstile(token, secret, clientIp) {
-  if (!token) return false;
+async function publicAuthConfig(context) {
   try {
-    const formData = new URLSearchParams();
-    formData.append("secret", secret);
-    formData.append("response", token);
-    if (clientIp) formData.append("remoteip", clientIp);
-
-    const res = await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify", {
-      method: "POST",
-      body: formData,
-      headers: {
-        "Content-Type": "application/x-www-form-urlencoded"
-      }
-    });
-    const outcome = await res.json();
-    return !!outcome.success;
-  } catch (err) {
-    console.error("Turnstile verify network error:", err);
-    return false;
-  }
-}
-
-// GET /api/admin/auth: returns public auth config (such as Turnstile site key & enabled status)
-export async function onRequestGet(context) {
-  try {
-    const settings = await getSettings();
-    // System setting strictly decides whether turnstile is enabled
-    const turnstileEnabled = Boolean(settings.turnstileEnabled);
-    const siteKey = settings.turnstileSiteKey || context.env?.TURNSTILE_SITE_KEY || process.env?.TURNSTILE_SITE_KEY || "1x00000000000000000000AA";
-    return Response.json({
-      turnstileEnabled,
-      turnstileSiteKey: siteKey
-    });
+    const db = getDb(context.env);
+    const settings = (await getSettings(db)).data;
+    const { data: existing, error } = await db.from("accounts").select("id").limit(1);
+    if (error) throw error;
+    const hasAccounts = Array.isArray(existing) && existing.length > 0;
+    const settingEnabled = Boolean(settings.registrationEnabled);
+    return {
+      turnstileEnabled: Boolean(settings.turnstileEnabled),
+      turnstileSiteKey:
+        settings.turnstileSiteKey || context.env?.TURNSTILE_SITE_KEY || "1x00000000000000000000AA",
+      registrationEnabled: settingEnabled || !hasAccounts,
+      hasAccounts
+    };
   } catch {
-    return Response.json({ turnstileEnabled: false, turnstileSiteKey: "1x00000000000000000000AA" });
+    return {
+      turnstileEnabled: false,
+      turnstileSiteKey: "1x00000000000000000000AA",
+      registrationEnabled: false,
+      hasAccounts: true
+    };
   }
 }
 
-export async function onRequestPost(context) {
-  const { request, env, clientIp } = context;
+async function checkTurnstile(context, settings, body) {
+  if (!settings.turnstileEnabled) return;
+  const secret = settings.turnstileSecretKey || context.env?.TURNSTILE_SECRET_KEY || "";
+  const ok = await verifyTurnstile(body.turnstileToken || "", secret, context.clientIp);
+  if (!ok) throw new HttpError(400, "请先完成 Cloudflare Turnstile 人机验证");
+}
 
-  try {
-    const body = await request.json();
+export const onRequest = router({
+  GET: (context) => publicAuthConfig(context),
+
+  POST: async (context) => {
+    const body = parse(loginSchema, await readJson(context.request));
     const action = body.action || "login";
-    const settings = await getSettings();
-    const isTurnstileEnabled = Boolean(settings.turnstileEnabled);
-    const secretKey = settings.turnstileSecretKey || env?.TURNSTILE_SECRET_KEY || process.env?.TURNSTILE_SECRET_KEY || "1x0000000000000000000000000000000AA";
-
-    // Action: exchange turnstile token for ticket
-    if (action === "turnstile-verify") {
-      if (!isTurnstileEnabled) {
-        return Response.json({ success: true, turnstileTicket: "bypass" });
-      }
-      const turnstileToken = body.turnstileToken || body["cf-turnstile-response"];
-      const isValid = await verifyTurnstile(turnstileToken, secretKey, clientIp);
-      if (isValid) {
-        const ticket = generateTurnstileTicket(secretKey);
-        return Response.json({ success: true, turnstileTicket: ticket });
-      }
-      return Response.json({ error: "Turnstile 验证无效或已过期" }, { status: 400 });
-    }
 
     if (action === "login") {
-      const { password } = body;
-      const turnstileToken = body.turnstileToken || body["cf-turnstile-response"];
-      const turnstileTicket = body.turnstileTicket || "";
+      if (!String(body.username || "").trim()) throw new HttpError(400, "请输入账号名");
+      const username = parse(usernameSchema, body.username || "");
+      const inputPassword = body.password || "";
+      if (!inputPassword) throw new HttpError(400, "请输入密码");
+      const db = getDb(context.env);
+      const settings = (await getSettings(db)).data;
+      await checkTurnstile(context, settings, body);
 
-      let isHumanVerified = !isTurnstileEnabled; // If Turnstile is disabled in system settings, bypass
-      let activeTicket = "";
+      const account = await getAccountByUsername(db, username);
+      const check = verifyPassword(inputPassword, account?.passwordHash || "");
+      if (!account || !check.ok) throw new HttpError(401, "账号或密码错误");
 
-      if (isTurnstileEnabled) {
-        // 1. Check if user already holds a valid Turnstile ticket (< 10 min)
-        if (turnstileTicket && verifyTurnstileTicket(turnstileTicket, secretKey)) {
-          isHumanVerified = true;
-          activeTicket = turnstileTicket;
-        } else if (turnstileToken) {
-          // 2. Otherwise verify with Cloudflare Turnstile API
-          const isValid = await verifyTurnstile(turnstileToken, secretKey, clientIp);
-          if (isValid) {
-            isHumanVerified = true;
-            activeTicket = generateTurnstileTicket(secretKey);
-          }
-        }
-
-        if (!isHumanVerified) {
-          return Response.json({ error: "请先完成 Cloudflare Turnstile 人机验证" }, { status: 400 });
-        }
+      if (check.needsUpgrade) {
+        const nextHash = hashPassword(inputPassword);
+        const { error } = await db
+          .from("accounts")
+          .update({ ["password_hash"]: nextHash, updated_at: new Date().toISOString() })
+          .eq("id", account.id);
+        if (error) throw error;
+        account.passwordHash = nextHash;
       }
 
-      if (!password) {
-        return Response.json({
-          error: "请输入管理密码",
-          turnstileTicket: activeTicket
-        }, { status: 400 });
+      if (account.totpEnabled) {
+        return {
+          requires2FA: true,
+          twoFactorToken: await issueTwoFactorToken(context.env, account)
+        };
       }
+      const token = await issueToken(context.env, account);
+      return { success: true, token, account: publicAccount(account) };
+    }
 
-      // Check environment variables ADMIN_SECRET_KEY / ADMIN_PASSWORD / ADMIN_KEY
-      const envSecret = (
-        env?.ADMIN_SECRET_KEY ||
-        process.env?.ADMIN_SECRET_KEY ||
-        env?.ADMIN_PASSWORD ||
-        process.env?.ADMIN_PASSWORD ||
-        env?.ADMIN_KEY ||
-        process.env?.ADMIN_KEY ||
-        ""
-      ).trim();
-
-      const isMatch = verifyPassword(password, settings.adminPasswordHash, envSecret);
-
-      if (!isMatch) {
-        return Response.json({
-          error: "密码错误，请核对后重试",
-          turnstileTicket: activeTicket // Return active ticket so frontend does not need to re-verify Turnstile!
-        }, { status: 401 });
+    if (action === "login-2fa") {
+      const payload = await verifyTwoFactorToken(context.env, body.twoFactorToken || "");
+      if (!payload) throw new HttpError(401, "两步验证已过期，请重新登录");
+      const db = getDb(context.env);
+      const account = await getAccountById(db, payload.sub);
+      if (!account || account.authVersion !== Number(payload.ver) || !account.totpEnabled) {
+        throw new HttpError(401, "两步验证状态已变化，请重新登录");
       }
+      if (!(await verifyTotp(account.totpSecret, body.totpCode || ""))) {
+        throw new HttpError(401, "动态验证码错误");
+      }
+      const token = await issueToken(context.env, account);
+      return { success: true, token, account: publicAccount(account) };
+    }
 
-      const activeHash = hashPassword(password.trim());
-      const token = generateToken(activeHash);
-      return Response.json({
-        success: true,
-        token,
-        message: "Login successful"
+    if (action === "register") {
+      if (!String(body.username || "").trim()) throw new HttpError(400, "请输入账号名");
+      const username = parse(usernameSchema, body.username || "");
+      const inputPassword = body.password || "";
+      if (inputPassword.length < 6) throw new HttpError(400, "密码长度不得少于 6 位");
+      const db = getDb(context.env);
+      const settings = (await getSettings(db)).data;
+      await checkTurnstile(context, settings, body);
+
+      const result = await rpcFirst(db, "register_account", {
+        p_username: username,
+        ["p_password_hash"]: hashPassword(inputPassword),
+        p_registration_enabled: Boolean(settings.registrationEnabled)
       });
+      if (!result?.ok) {
+        if (result?.error === "REGISTRATION_CLOSED") throw new HttpError(403, "当前未开放注册");
+        if (result?.error === "USERNAME_TAKEN") throw new HttpError(409, "账号名已被使用");
+        throw new HttpError(400, "注册失败");
+      }
+      const account = mapAccount(result.account);
+      const token = await issueToken(context.env, account);
+      return { success: true, token, account: publicAccount(account) };
+    }
+
+    if (action === "passkey-login-options") {
+      const db = getDb(context.env);
+      const settings = (await getSettings(db)).data;
+      const config = getWebAuthnConfig(context, settings);
+      const options = await createAuthenticationOptions(config, []);
+      const challengeToken = await issueChallengeToken(context.env, {
+        kind: "passkey-auth",
+        ch: options.challenge
+      });
+      return { options, challengeToken };
+    }
+
+    if (action === "passkey-login-verify") {
+      const payload = await verifyChallengeToken(context.env, body.challengeToken || "", "passkey-auth");
+      if (!payload) throw new HttpError(400, "Passkey 验证已过期，请重试");
+      const response = body.response;
+      if (!response || typeof response !== "object" || !response.id) {
+        throw new HttpError(400, "缺少 Passkey 响应");
+      }
+      const db = getDb(context.env);
+      const { data: passkeyRow, error } = await db
+        .from("passkeys")
+        .select(PASSKEY_COLUMNS)
+        .eq("credential_id", response.id)
+        .maybeSingle();
+      if (error) throw error;
+      if (!passkeyRow) throw new HttpError(401, "Passkey 未绑定");
+      const passkey = mapPasskey(passkeyRow);
+      const account = await getAccountById(db, passkey.accountId);
+      if (!account) throw new HttpError(401, "账号不存在");
+      const settings = (await getSettings(db)).data;
+      const config = getWebAuthnConfig(context, settings);
+      const info = await verifyAuthentication(config, response, payload.ch, passkey);
+      await db
+        .from("passkeys")
+        .update({ counter: info.newCounter, last_used_at: new Date().toISOString() })
+        .eq("id", passkey.id);
+      const token = await issueToken(context.env, account);
+      return { success: true, token, account: publicAccount(account) };
     }
 
     if (action === "verify") {
       const auth = await requireAuth(context);
-      if (!auth.authorized) {
-        return auth.response;
-      }
-      return Response.json({
-        success: true,
-        valid: true
-      });
+      return { success: true, valid: true, account: publicAccount(auth.account) };
     }
 
     if (action === "change-password") {
       const auth = await requireAuth(context);
-      if (!auth.authorized) {
-        return auth.response;
-      }
-
-      const { oldPassword, newPassword } = body;
+      const oldPassword = body.oldPassword || "";
+      const newPassword = body.newPassword || "";
       if (!newPassword || newPassword.length < 6) {
-        return Response.json({ error: "新密码长度不得少于 6 位" }, { status: 400 });
+        throw new HttpError(400, "新密码长度不得少于 6 位");
       }
-
-      const envSecret = (
-        env?.ADMIN_SECRET_KEY ||
-        process.env?.ADMIN_SECRET_KEY ||
-        env?.ADMIN_PASSWORD ||
-        process.env?.ADMIN_PASSWORD ||
-        env?.ADMIN_KEY ||
-        process.env?.ADMIN_KEY ||
-        ""
-      ).trim();
-
-      const isOldMatch = verifyPassword(oldPassword, settings.adminPasswordHash, envSecret);
-
-      if (!isOldMatch) {
-        return Response.json({ error: "原密码不正确" }, { status: 400 });
+      if (!verifyPassword(oldPassword, auth.account.passwordHash).ok) {
+        throw new HttpError(400, "原密码不正确");
       }
-
-      const newHash = hashPassword(newPassword.trim());
-      settings.adminPasswordHash = newHash;
-      settings.updatedAt = Date.now();
-      await saveSettings(settings);
-
-      const newToken = generateToken(newHash);
-      return Response.json({
-        success: true,
-        token: newToken,
-        message: "Password changed successfully"
+      const nextHash = hashPassword(newPassword);
+      const nextVersion = auth.account.authVersion + 1;
+      const { error } = await auth.db
+        .from("accounts")
+        .update({
+          ["password_hash"]: nextHash,
+          auth_version: nextVersion,
+          updated_at: new Date().toISOString()
+        })
+        .eq("id", auth.account.id);
+      if (error) throw error;
+      const token = await issueToken(context.env, {
+        ...auth.account,
+        passwordHash: nextHash,
+        authVersion: nextVersion
       });
+      return { success: true, token, message: "密码修改成功" };
     }
 
-    return Response.json({ error: "Unknown action" }, { status: 400 });
-  } catch (err) {
-    return Response.json({ error: "Auth operation failed: " + err.message }, { status: 500 });
+    throw new HttpError(400, "未知操作类型");
   }
-}
+});

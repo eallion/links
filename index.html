@@ -6,10 +6,10 @@
   <title id="page-title">友情链接 - EdgeOne</title>
   <meta name="description" id="page-desc" content="连接彼此，共享价值">
   <link rel="icon" id="site-favicon-link" href="/favicon.ico">
-  <link rel="preload" href="/css/style.css" as="style">
-  <link rel="preload" href="/js/app.js" as="script">
-  <link rel="preload" href="/api/public/links" as="fetch" crossorigin="anonymous">
-  <link rel="stylesheet" href="/css/style.css">
+  <link rel="preload" href="/css/style.css?v=4" as="style">
+  <link rel="preload" href="/js/app.js?v=4" as="script">
+  <link rel="preload" href="/api/links" as="fetch" crossorigin="anonymous">
+  <link rel="stylesheet" href="/css/style.css?v=4">
   <script>
     // 1. Instant theme restore to eliminate theme flash
     try {
@@ -21,7 +21,7 @@
     // 2. Early parallel fetch in head: runs concurrent with stylesheet/script downloads
     try {
       var etag = localStorage.getItem("edgeone_links_etag") || "";
-      window.__PUBLIC_DATA_PROMISE__ = fetch("/api/public/links", {
+      window.__PUBLIC_DATA_PROMISE__ = fetch("/api/links", {
         headers: etag ? { "If-None-Match": etag } : {},
         cache: "no-cache"
       });
@@ -158,7 +158,7 @@
         <span>基于 Tencent EdgeOne Makers 构建</span>
       </div>
       <div class="footer-links">
-        <a href="/api/public/links" target="_blank" rel="noopener">公开 API ↗</a>
+        <a href="/api/links" target="_blank" rel="noopener">公开 API ↗</a>
         <a href="/admin.html">管理控制台</a>
       </div>
     </footer>
@@ -182,8 +182,16 @@
 
       <form id="portal-login-form">
         <div class="form-group" style="text-align: left;">
-          <label class="form-label" for="portal-password">管理密码</label>
-          <input type="password" id="portal-password" class="form-input" placeholder="输入管理密码" required autocomplete="current-password">
+          <label class="form-label" for="portal-username">账号</label>
+          <input type="text" id="portal-username" class="form-input" placeholder="输入账号名" required autocomplete="username">
+        </div>
+        <div class="form-group" style="text-align: left;">
+          <label class="form-label" for="portal-password">密码</label>
+          <input type="password" id="portal-password" class="form-input" placeholder="输入密码" required autocomplete="current-password">
+        </div>
+        <div id="portal-2fa-group" class="form-group" style="display: none; text-align: left;">
+          <label class="form-label" for="portal-totp-code">两步验证码</label>
+          <input type="text" id="portal-totp-code" class="form-input" placeholder="输入 6 位动态验证码" inputmode="numeric" maxlength="8" autocomplete="one-time-code">
         </div>
 
         <!-- Cloudflare Turnstile Container (Conditional based on system settings) -->
@@ -197,9 +205,17 @@
           登 录
         </button>
       </form>
+      <button type="button" id="portal-passkey-btn" class="btn btn-secondary" style="width: 100%; padding: 0.7rem; margin-top: 0.65rem;">
+        使用 Passkey 登录
+      </button>
+      <div style="margin-top: 1rem; text-align: center;">
+        <button type="button" id="portal-register-toggle" class="btn btn-secondary btn-sm" style="display: none;">注册账号</button>
+      </div>
     </div>
   </div>
 
-  <script src="/js/app.js" defer></script>
+  <script src="/js/vendor/simplewebauthn-browser.min.js?v=4" defer></script>
+  <script src="/js/shared.js?v=4" defer></script>
+  <script src="/js/app.js?v=4" defer></script>
 </body>
 </html>

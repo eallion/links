@@ -1,11 +1,12 @@
 {
-  "version": 1,
   "skills": {
     "edgeone-makers-tools": {
-      "source": "TencentEdgeOne/edgeone-makers-tools",
-      "sourceType": "github",
+      "commit": "4ee0c8e8281681d8e871ee3836a70d2a9d6eede1",
+      "computedHash": "31b3d8ae1e23c02e6be9a26fd59d5b6e9fedcc96d6c7e4fcf47d71a7623ae357",
       "skillPath": "SKILL.md",
-      "computedHash": "ea8a83185f86b79daa9fe9e90e00ad0e51b85533e6a43cb7a974cef504b1eb29"
+      "source": "TencentEdgeOne/edgeone-makers-tools",
+      "sourceType": "github"
     }
-  }
+  },
+  "version": 2
 }

@@ -5,65 +5,20 @@
 let cachedLinks = [];
 let cachedUnions = [];
 let cachedSettings = {};
-let cachedMirror = "gravatar.bluecdn.com";
+let cachedMirror = "weavatar.com";
 
 let currentStyle = localStorage.getItem("links_style") || "detailed";
 let isShuffle = true;
 const shuffleOrderMap = new Map();
 let turnstileWidgetId = null;
 let turnstileToken = "";
-let turnstileTicket = "";
 let turnstileSiteKey = "1x00000000000000000000AA";
 let turnstileEnabled = false;
+let registrationEnabled = false;
+let registerMode = false;
+let twoFactorToken = "";
 
-// Safe HTML escape helper
-function escapeHtml(str) {
-  if (!str) return "";
-  return String(str)
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#039;");
-}
-
-function formatAssetUrl(str) {
-  if (!str) return "";
-  const s = String(str).trim();
-  if (s.startsWith("http://") || s.startsWith("https://") || s.startsWith("/api/file") || s.startsWith("data:")) {
-    return s;
-  }
-  return `/api/file?key=${encodeURIComponent(s)}`;
-}
-
-// ==========================================================================
-// Theme Management (Light & Dark)
-// ==========================================================================
-function initTheme() {
-  const savedTheme = localStorage.getItem("links_theme");
-  const prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
-  const theme = savedTheme || (prefersDark ? "dark" : "light");
-  document.documentElement.setAttribute("data-theme", theme);
-  updateThemeIcon(theme);
-}
-
-function toggleTheme() {
-  const current = document.documentElement.getAttribute("data-theme") || "dark";
-  const target = current === "dark" ? "light" : "dark";
-  document.documentElement.setAttribute("data-theme", target);
-  localStorage.setItem("links_theme", target);
-  updateThemeIcon(target);
-}
-
-function updateThemeIcon(theme) {
-  const iconEl = document.getElementById("theme-toggle-icon");
-  if (!iconEl) return;
-  if (theme === "dark") {
-    iconEl.innerHTML = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>`;
-  } else {
-    iconEl.innerHTML = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg>`;
-  }
-}
+const { escapeHtml, formatAssetUrl, initTheme, toggleTheme, loadScriptOnce } = window.LinksShared;
 
 // ==========================================================================
 // Public Links & Unions Loading (Requirement 1 & 5)
@@ -80,7 +35,8 @@ function applyPublicData(data) {
     cachedMirror = String(data.gravatarMirror).trim()
       .replace(/^https?:\/\//i, "")
       .replace(/\/avatar\/?$/i, "")
-      .replace(/\/+$/, "") || "gravatar.bluecdn.com";
+      .replace(/\/+$/, "") || "weavatar.com";
+    if (cachedMirror === "gravatar.bluecdn.com") cachedMirror = "weavatar.com";
   }
 
   // Site Title & Description
@@ -131,7 +87,7 @@ async function loadPublicData() {
     const etag = localStorage.getItem(etagKey) || (cachedData && cachedData.version ? `"${cachedData.version}"` : "");
     const res = window.__PUBLIC_DATA_PROMISE__
       ? await window.__PUBLIC_DATA_PROMISE__
-      : await fetch("/api/public/links", {
+      : await fetch("/api/links", {
           headers: etag ? { "If-None-Match": etag } : {},
           cache: "no-cache"
         });
@@ -356,17 +312,40 @@ function setLinkStyle(style) {
 // ==========================================================================
 // Login Entry & Modal (Requirement 2 & 6)
 // ==========================================================================
+function setLoginMode(isRegister) {
+  registerMode = isRegister;
+  twoFactorToken = "";
+  const titleEl = document.querySelector("#login-modal .modal-title");
+  if (titleEl) titleEl.textContent = registerMode ? "注册账号" : "管理控制台登录";
+  const submitBtn = document.getElementById("portal-submit-btn");
+  if (submitBtn) submitBtn.textContent = registerMode ? "注 册" : "登 录";
+  const twoFa = document.getElementById("portal-2fa-group");
+  if (twoFa) twoFa.style.display = "none";
+  const passkeyBtn = document.getElementById("portal-passkey-btn");
+  if (passkeyBtn) passkeyBtn.style.display = registerMode ? "none" : "block";
+  const toggleBtn = document.getElementById("portal-register-toggle");
+  if (toggleBtn) toggleBtn.textContent = registerMode ? "返回登录" : "注册账号";
+  const pwd = document.getElementById("portal-password");
+  if (pwd) {
+    pwd.placeholder = registerMode ? "至少 6 位密码" : "输入密码";
+    pwd.autocomplete = registerMode ? "new-password" : "current-password";
+  }
+  hideError();
+}
+
 function openLoginModal() {
   const modal = document.getElementById("login-modal");
   if (modal) {
     modal.classList.add("active");
     hideError();
-    const pwd = document.getElementById("portal-password");
-    if (pwd) {
-      pwd.value = "";
-      setTimeout(() => pwd.focus(), 150);
+    setLoginMode(false);
+    const username = document.getElementById("portal-username");
+    if (username) {
+      username.value = "";
+      setTimeout(() => username.focus(), 150);
     }
-    // Fetch auth settings for Turnstile
+    const pwd = document.getElementById("portal-password");
+    if (pwd) pwd.value = "";
     initAuthStatus();
   }
 }
@@ -385,69 +364,50 @@ async function initAuthStatus() {
     if (res.ok) {
       const data = await res.json();
       turnstileEnabled = Boolean(data.turnstileEnabled);
-      if (data.turnstileSiteKey) {
-        turnstileSiteKey = data.turnstileSiteKey;
-      }
+      registrationEnabled = Boolean(data.registrationEnabled);
+      if (data.turnstileSiteKey) turnstileSiteKey = data.turnstileSiteKey;
     }
   } catch {
     turnstileEnabled = false;
+    registrationEnabled = false;
   }
+
+  const toggleBtn = document.getElementById("portal-register-toggle");
+  if (toggleBtn) toggleBtn.style.display = registrationEnabled ? "inline-flex" : "none";
+  if (!registrationEnabled && registerMode) setLoginMode(false);
 
   const group = document.getElementById("turnstile-group");
   if (!group) return;
-
   if (!turnstileEnabled) {
     group.style.display = "none";
     return;
   }
-
   group.style.display = "flex";
-
-  // 按需动态加载 Turnstile 脚本，首屏零网络开销
-  if (!window.turnstile && !document.getElementById("cf-turnstile-script")) {
-    const s = document.createElement("script");
-    s.id = "cf-turnstile-script";
-    s.src = "https://challenges.cloudflare.com/turnstile/v0/api.js";
-    s.async = true;
-    s.defer = true;
-    document.head.appendChild(s);
-  }
-
-  // Poll until Turnstile script is ready
-  const checkTurnstileReady = setInterval(() => {
-    if (window.turnstile && typeof window.turnstile.render === "function") {
-      clearInterval(checkTurnstileReady);
-      renderTurnstileWidget();
-    }
-  }, 100);
-  setTimeout(() => clearInterval(checkTurnstileReady), 10000);
+  loadScriptOnce("https://challenges.cloudflare.com/turnstile/v0/api.js", "cf-turnstile-script")
+    .then(renderTurnstileWidget)
+    .catch(() => showError("Turnstile 验证组件加载异常，请刷新重试"));
 }
 
 function renderTurnstileWidget() {
   const container = document.getElementById("turnstile-container");
   if (!container || turnstileWidgetId !== null) return;
-
   try {
     const currentTheme = document.documentElement.getAttribute("data-theme") || "auto";
     turnstileWidgetId = window.turnstile.render("#turnstile-container", {
       sitekey: turnstileSiteKey,
       theme: currentTheme === "dark" ? "dark" : "light",
-      callback: function (token) {
+      callback: (token) => {
         turnstileToken = token;
-        turnstileTicket = "";
         const hiddenTokenInput = document.getElementById("cf-turnstile-token");
         if (hiddenTokenInput) hiddenTokenInput.value = token;
         hideError();
       },
-      "expired-callback": function () {
+      "expired-callback": () => {
         turnstileToken = "";
-        turnstileTicket = "";
         const hiddenTokenInput = document.getElementById("cf-turnstile-token");
         if (hiddenTokenInput) hiddenTokenInput.value = "";
       },
-      "error-callback": function () {
-        showError("Turnstile 验证组件加载异常，请刷新重试");
-      }
+      "error-callback": () => showError("Turnstile 验证组件加载异常，请刷新重试")
     });
   } catch (err) {
     console.error("Turnstile render error:", err);
@@ -464,72 +424,71 @@ function showError(msg) {
 
 function hideError() {
   const errEl = document.getElementById("login-error");
-  if (errEl) {
-    errEl.style.display = "none";
-  }
+  if (errEl) errEl.style.display = "none";
 }
 
 async function handlePortalLogin(e) {
   e.preventDefault();
   hideError();
-
+  const usernameInput = document.getElementById("portal-username");
   const passwordInput = document.getElementById("portal-password");
+  const username = usernameInput ? usernameInput.value.trim() : "";
   const password = passwordInput ? passwordInput.value : "";
   const submitBtn = document.getElementById("portal-submit-btn");
+  const originalLabel = registerMode ? "注 册" : "登 录";
 
-  if (turnstileEnabled && !turnstileTicket && !turnstileToken) {
-    showError("请先完成 Cloudflare Turnstile 人机验证");
-    return;
+  if (!twoFactorToken) {
+    if (!username) return showError("请输入账号名");
+    if (!password) return showError("请输入密码");
+    if (turnstileEnabled && !turnstileToken) return showError("请先完成 Cloudflare Turnstile 人机验证");
   }
 
-  if (!password) {
-    showError("请输入管理密码");
-    return;
+  let payload;
+  if (twoFactorToken) {
+    const codeInput = document.getElementById("portal-totp-code");
+    const code = codeInput ? codeInput.value.trim() : "";
+    if (!code) return showError("请输入两步验证码");
+    payload = { action: "login-2fa", twoFactorToken, totpCode: code };
+  } else if (registerMode) {
+    payload = { action: "register", username, password: password };
+    if (turnstileEnabled && turnstileToken) payload.turnstileToken = turnstileToken;
+  } else {
+    payload = { action: "login", username, password: password };
+    if (turnstileEnabled && turnstileToken) payload.turnstileToken = turnstileToken;
   }
 
   if (submitBtn) {
     submitBtn.disabled = true;
     submitBtn.textContent = "正在验证...";
   }
-
   try {
-    const payload = {
-      action: "login",
-      password
-    };
-    if (turnstileEnabled) {
-      if (turnstileToken) payload.turnstileToken = turnstileToken;
-      if (turnstileTicket) payload.turnstileTicket = turnstileTicket;
-    }
-
     const res = await fetch("/api/admin/auth", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload)
     });
-
     const data = await res.json();
-
+    if (res.ok && data.requires2FA) {
+      twoFactorToken = data.twoFactorToken;
+      const group = document.getElementById("portal-2fa-group");
+      if (group) group.style.display = "block";
+      if (submitBtn) submitBtn.textContent = "验证并登录";
+      const codeInput = document.getElementById("portal-totp-code");
+      if (codeInput) {
+        codeInput.value = "";
+        codeInput.focus();
+      }
+      return;
+    }
     if (res.ok && data.token) {
       localStorage.setItem("admin_token", data.token);
       if (submitBtn) submitBtn.textContent = "验证成功，跳转中...";
       window.location.replace("/admin.html");
     } else {
-      showError(data.error || "登录失败，密码错误");
-
-      if (data.turnstileTicket) {
-        turnstileTicket = data.turnstileTicket;
+      showError(data.error || "登录失败");
+      if (window.turnstile && turnstileWidgetId !== null) {
+        window.turnstile.reset(turnstileWidgetId);
         turnstileToken = "";
-        if (passwordInput) {
-          passwordInput.select();
-          passwordInput.focus();
-        }
-      } else {
-        if (window.turnstile && turnstileWidgetId !== null) {
-          window.turnstile.reset(turnstileWidgetId);
-          turnstileToken = "";
-          turnstileTicket = "";
-        }
       }
     }
   } catch (err) {
@@ -537,8 +496,47 @@ async function handlePortalLogin(e) {
   } finally {
     if (submitBtn && submitBtn.textContent !== "验证成功，跳转中...") {
       submitBtn.disabled = false;
-      submitBtn.textContent = "登 录";
+      submitBtn.textContent = twoFactorToken ? "验证并登录" : originalLabel;
     }
+  }
+}
+
+async function handlePasskeyLogin() {
+  hideError();
+  if (!window.SimpleWebAuthnBrowser) {
+    showError("当前浏览器不支持 Passkey");
+    return;
+  }
+  const btn = document.getElementById("portal-passkey-btn");
+  if (btn) btn.disabled = true;
+  try {
+    const optRes = await fetch("/api/admin/auth", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "passkey-login-options" })
+    });
+    const optData = await optRes.json();
+    if (!optRes.ok) throw new Error(optData.error || "无法开始 Passkey 登录");
+    const response = await window.SimpleWebAuthnBrowser.startAuthentication({
+      optionsJSON: optData.options
+    });
+    const verifyRes = await fetch("/api/admin/auth", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "passkey-login-verify",
+        challengeToken: optData.challengeToken,
+        response
+      })
+    });
+    const data = await verifyRes.json();
+    if (!verifyRes.ok || !data.token) throw new Error(data.error || "Passkey 登录失败");
+    localStorage.setItem("admin_token", data.token);
+    window.location.replace("/admin.html");
+  } catch (err) {
+    showError(err.message || "Passkey 登录失败");
+  } finally {
+    if (btn) btn.disabled = false;
   }
 }
 
@@ -604,4 +602,8 @@ document.addEventListener("DOMContentLoaded", () => {
   if (passwordInput) {
     passwordInput.addEventListener("input", hideError);
   }
+  const passkeyBtn = document.getElementById("portal-passkey-btn");
+  if (passkeyBtn) passkeyBtn.addEventListener("click", handlePasskeyLogin);
+  const registerToggle = document.getElementById("portal-register-toggle");
+  if (registerToggle) registerToggle.addEventListener("click", () => setLoginMode(!registerMode));
 });

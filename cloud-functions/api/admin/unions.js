@@ -1,130 +1,115 @@
-import { getUnions, saveUnions } from "../_storage.js";
-import { requireAuth } from "../_auth.js";
+import crypto from "node:crypto";
+import { mapUnionRow, rpcFirst, UNION_COLUMNS } from "../_db.js";
+import { requireAdmin } from "../_auth.js";
+import { fetchFaviconForUrl, runLimited } from "../_favicon.js";
+import { HttpError, json, readJson, router } from "../_http.js";
+import { parse, unionCreateSchema, unionUpdateSchema } from "../_validation.js";
 
-export async function onRequestGet(context) {
-  const { request } = context;
-  const auth = await requireAuth(context);
-  if (!auth.authorized) {
-    return auth.response;
-  }
-
-  try {
-    const unions = await getUnions();
-    return Response.json({ unions });
-  } catch (err) {
-    return Response.json({ error: err.message }, { status: 500 });
-  }
+function qs(request) {
+  const url = new URL(request.url);
+  return {
+    q: url.searchParams.get("q") || "",
+    limit: Number(url.searchParams.get("limit") || 100),
+    offset: Number(url.searchParams.get("offset") || 0)
+  };
 }
 
-export async function onRequestPost(context) {
-  const { request } = context;
-  const auth = await requireAuth(context);
-  if (!auth.authorized) {
-    return auth.response;
-  }
+export const onRequest = router(
+  {
+    GET: async (context) => {
+      const { q, limit, offset } = qs(context.request);
+      const result = await rpcFirst(context.authData.db, "list_admin_unions", {
+        p_q: q,
+        p_limit: limit,
+        p_offset: offset
+      });
+      return result || { total: 0, unions: [] };
+    },
 
-  try {
-    const data = await request.json();
-    if (!data.name || !data.url) {
-      return Response.json({ error: "Name and URL are required" }, { status: 400 });
+    POST: async (context) => {
+      const body = await readJson(context.request);
+
+      if (body.action === "cache-icons") {
+        const db = context.authData.db;
+        let query = db.from("unions").select("id,url,official_url");
+        if (Array.isArray(body.ids) && body.ids.length) query = query.in("id", body.ids);
+        const { data: unions, error } = await query;
+        if (error) throw error;
+        const updates = await runLimited(unions || [], 4, async (union) => {
+          const icon = await fetchFaviconForUrl(union.official_url || union.url);
+          return { id: union.id, websiteIcon: icon.key };
+        });
+        const count = await rpcFirst(db, "update_union_icons", { p_updates: updates });
+        return { success: true, count, message: `已缓存 ${count} 个联盟图标` };
+      }
+
+      const data = parse(unionCreateSchema, body);
+      const id = data.id || `union-${crypto.randomUUID()}`;
+      const now = new Date().toISOString();
+      const row = {
+        id,
+        name: data.name,
+        official_url: data.officialUrl || "",
+        url: data.url,
+        website_icon: data.websiteIcon || "",
+        description: data.description || "",
+        icon_type: data.iconType || "url",
+        icon_light: data.iconLight || "",
+        icon_dark: data.iconDark || "",
+        status: data.status === "hidden" ? "hidden" : "active",
+        sort_order: typeof data.order === "number" ? data.order : 0,
+        created_at: now,
+        updated_at: now
+      };
+      const { data: created, error } = await context.authData.db
+        .from("unions")
+        .insert(row)
+        .select(UNION_COLUMNS)
+        .single();
+      if (error) throw error;
+      return json({ success: true, union: mapUnionRow(created) }, { status: 201 });
+    },
+
+    PUT: async (context) => {
+      const data = parse(unionUpdateSchema, await readJson(context.request));
+      const patch = { updated_at: new Date().toISOString() };
+      const map = {
+        name: "name",
+        officialUrl: "official_url",
+        url: "url",
+        websiteIcon: "website_icon",
+        description: "description",
+        iconType: "icon_type",
+        iconLight: "icon_light",
+        iconDark: "icon_dark",
+        status: "status",
+        order: "sort_order"
+      };
+      for (const [key, column] of Object.entries(map)) {
+        if (data[key] !== undefined) patch[column] = data[key];
+      }
+      const { data: updated, error } = await context.authData.db
+        .from("unions")
+        .update(patch)
+        .eq("id", data.id)
+        .select(UNION_COLUMNS)
+        .single();
+      if (error) throw error;
+      return { success: true, union: mapUnionRow(updated) };
+    },
+
+    DELETE: async (context) => {
+      const id = new URL(context.request.url).searchParams.get("id");
+      if (!id) throw new HttpError(400, "Missing union ID");
+      const { data, error } = await context.authData.db
+        .from("unions")
+        .delete()
+        .eq("id", id)
+        .select("id");
+      if (error) throw error;
+      if (!data?.length) throw new HttpError(404, "Union not found");
+      return { success: true, deletedId: id };
     }
-
-    const unions = await getUnions();
-    const newId = data.id || `union-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
-
-    const newUnion = {
-      id: newId,
-      name: data.name.trim(),
-      officialUrl: data.officialUrl ? data.officialUrl.trim() : "",
-      url: data.url.trim(),
-      websiteIcon: data.websiteIcon ? data.websiteIcon.trim() : "",
-      description: data.description ? data.description.trim() : "",
-      iconType: data.iconType || "url", // url | blob
-      iconLight: data.iconLight ? data.iconLight.trim() : "",
-      iconDark: data.iconDark ? data.iconDark.trim() : "",
-      status: data.status === "hidden" ? "hidden" : "active", // active | hidden
-      order: typeof data.order === "number" ? data.order : unions.length + 1,
-      createdAt: Date.now(),
-      updatedAt: Date.now()
-    };
-
-    unions.push(newUnion);
-    await saveUnions(unions);
-
-    return Response.json({ success: true, union: newUnion }, { status: 201 });
-  } catch (err) {
-    return Response.json({ error: err.message }, { status: 500 });
-  }
-}
-
-export async function onRequestPut(context) {
-  const { request } = context;
-  const auth = await requireAuth(context);
-  if (!auth.authorized) {
-    return auth.response;
-  }
-
-  try {
-    const data = await request.json();
-
-    // Support batch update
-    if (Array.isArray(data.unions)) {
-      await saveUnions(data.unions);
-      return Response.json({ success: true, count: data.unions.length, unions: data.unions });
-    }
-
-    const { id } = data;
-    if (!id) {
-      return Response.json({ error: "Missing union ID" }, { status: 400 });
-    }
-
-    const unions = await getUnions();
-    const index = unions.findIndex((item) => item.id === id);
-    if (index === -1) {
-      return Response.json({ error: "Union not found" }, { status: 404 });
-    }
-
-    unions[index] = {
-      ...unions[index],
-      ...data,
-      id,
-      status: typeof data.status !== "undefined"
-        ? (data.status === "hidden" ? "hidden" : "active")
-        : (unions[index].status || "active"),
-      updatedAt: Date.now()
-    };
-
-    await saveUnions(unions);
-    return Response.json({ success: true, union: unions[index] });
-  } catch (err) {
-    return Response.json({ error: err.message }, { status: 500 });
-  }
-}
-
-export async function onRequestDelete(context) {
-  const { request } = context;
-  const auth = await requireAuth(context);
-  if (!auth.authorized) {
-    return auth.response;
-  }
-
-  try {
-    const url = new URL(request.url);
-    const id = url.searchParams.get("id");
-    if (!id) {
-      return Response.json({ error: "Missing union ID" }, { status: 400 });
-    }
-
-    const unions = await getUnions();
-    const filtered = unions.filter((item) => item.id !== id);
-
-    if (filtered.length === unions.length) {
-      return Response.json({ error: "Union not found" }, { status: 404 });
-    }
-
-    await saveUnions(filtered);
-    return Response.json({ success: true, deletedId: id });
-  } catch (err) {
-    return Response.json({ error: err.message }, { status: 500 });
-  }
-}
+  },
+  { auth: requireAdmin }
+);

@@ -5,10 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>链接管理控制台 - EdgeOne Makers</title>
   <link rel="icon" id="admin-favicon-link" href="/favicon.ico">
-  <link rel="stylesheet" href="/css/style.css">
-  <link rel="stylesheet" href="/css/admin.css">
+  <link rel="stylesheet" href="/css/style.css?v=8">
+  <link rel="stylesheet" href="/css/admin.css?v=8">
   <!-- Cloudflare Turnstile Script -->
-  <script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>
 </head>
 <body>
   <div class="bg-ambient"></div>
@@ -32,14 +31,22 @@
         <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path></svg>
       </div>
       <h1 class="auth-title">管理控制台登录</h1>
-      <p class="auth-subtitle">基于 EdgeOne Makers (KV + Blob) 强一致存储</p>
+      <p class="auth-subtitle">基于 EdgeOne Makers PostgreSQL + Blob + KV</p>
 
       <div id="admin-login-error" style="display: none; padding: 0.65rem 1rem; border-radius: var(--radius-sm); font-size: 0.85rem; font-weight: 600; color: #ef4444; background: rgba(239, 68, 68, 0.12); border: 1px solid rgba(239, 68, 68, 0.25); margin-bottom: 1.25rem; text-align: left;"></div>
 
       <form id="login-form">
         <div class="form-group" style="text-align: left;">
-          <label class="form-label" for="admin-password">管理密钥 / 密码</label>
-          <input type="password" id="admin-password" class="form-input" placeholder="输入管理密码" required autofocus autocomplete="current-password">
+          <label class="form-label" for="admin-username">账号</label>
+          <input type="text" id="admin-username" class="form-input" placeholder="输入账号名" required autofocus autocomplete="username">
+        </div>
+        <div class="form-group" style="text-align: left;">
+          <label class="form-label" for="admin-password">密码</label>
+          <input type="password" id="admin-password" class="form-input" placeholder="输入密码" required autocomplete="current-password">
+        </div>
+        <div id="admin-2fa-wrapper" class="form-group" style="display: none; text-align: left;">
+          <label class="form-label" for="admin-totp-code">两步验证码</label>
+          <input type="text" id="admin-totp-code" class="form-input" placeholder="输入 6 位动态验证码" inputmode="numeric" maxlength="8" autocomplete="one-time-code">
         </div>
 
         <!-- Optional Cloudflare Turnstile Container -->
@@ -50,6 +57,10 @@
 
         <button type="submit" id="admin-login-btn" class="btn btn-primary" style="width: 100%; padding: 0.75rem; margin-top: 0.5rem;">登 录</button>
       </form>
+      <button type="button" id="admin-passkey-btn" class="btn btn-secondary" style="width: 100%; padding: 0.65rem; margin-top: 0.65rem;">使用 Passkey 登录</button>
+      <div style="margin-top: 1rem; text-align: center;">
+        <button type="button" id="admin-register-toggle" class="btn btn-secondary btn-sm" style="display: none;">注册账号</button>
+      </div>
       <div style="margin-top: 2rem;">
         <a href="/" style="font-size: 0.85rem; color: var(--text-muted); text-decoration: none;">← 返回公开主页</a>
       </div>
@@ -74,6 +85,7 @@
           <button class="nav-tab" data-tab="unions">博客联盟</button>
           <button class="nav-tab" data-tab="settings">系统设置</button>
           <button class="nav-tab" data-tab="backup">数据备份</button>
+          <button class="nav-tab" data-tab="account">账号</button>
         </nav>
         <div class="admin-actions">
           <button class="btn-icon theme-toggle-btn" title="切换深色/浅色模式" aria-label="Toggle Theme">
@@ -211,9 +223,9 @@
               </div>
               <div class="form-group">
                 <label class="form-label" for="setting-gravatar-mirror">Gravatar 镜像代理域名</label>
-                <input type="text" id="setting-gravatar-mirror" class="form-input" placeholder="例如：gravatar.bluecdn.com">
+                <input type="text" id="setting-gravatar-mirror" class="form-input" placeholder="例如：weavatar.com">
                 <small style="color: var(--text-muted); font-size: 0.78rem; display: block; margin-top: 4px;">
-                  默认使用 gravatar.bluecdn.com，只需填入域名（如 cravatar.cn、weavatar.com），系统会自动拼接 /avatar/{ID}。
+                  默认使用 weavatar.com，只需填入域名（如 cravatar.cn、weavatar.com），系统会自动拼接 /avatar/{ID}。
                 </small>
               </div>
               
@@ -239,6 +251,16 @@
                 </small>
               </div>
 
+              <div class="form-group" style="padding: 1rem; border-radius: var(--radius-sm); background: var(--tag-bg); border: 1px solid var(--border-color); margin-top: 1.25rem;">
+                <label class="form-label" style="display: flex; align-items: center; gap: 0.6rem; cursor: pointer; margin-bottom: 0;">
+                  <input type="checkbox" id="setting-registration-enabled" style="width: 18px; height: 18px; accent-color: var(--accent-primary);">
+                  <span style="font-weight: 700; color: var(--text-primary);">开放账号注册</span>
+                </label>
+                <small style="color: var(--text-muted); font-size: 0.78rem; display: block; margin-top: 6px;">
+                  开启后任何人都可以注册普通账号（user），管理员可在「账号」页将用户提升为管理员。
+                </small>
+              </div>
+
               <div class="form-group">
                 <label class="form-label" for="setting-turnstile-sitekey">Cloudflare Turnstile Site Key (站点密钥)</label>
                 <input type="text" id="setting-turnstile-sitekey" class="form-input" placeholder="例如：0x4AAAAAA...">
@@ -249,6 +271,67 @@
               </div>
               <button type="submit" class="btn btn-primary" style="margin-top: 0.5rem;">保存基本设置</button>
             </form>
+          </div>
+
+          <div class="table-card" style="padding: 2rem;">
+            <h2 style="font-size: 1.15rem; font-weight: 700; margin-bottom: 0.75rem;">存储清理</h2>
+            <p style="font-size: 0.85rem; color: var(--text-secondary); margin-bottom: 1rem;">
+              扫描并清理未被友情链接、联盟或站点设置引用的 Blob 文件、未使用的 KV 键，以及 PostgreSQL 中的孤立健康/Passkey 记录。清理前会先显示待清理数量并二次确认。
+            </p>
+            <button type="button" id="btn-cleanup-storage" class="btn btn-secondary btn-sm">扫描并清理未引用内容</button>
+            <div id="cleanup-result" style="display: none; margin-top: 1rem; padding: 0.75rem 1rem; border-radius: var(--radius-sm); background: var(--tag-bg); border: 1px solid var(--border-color); font-size: 0.85rem; color: var(--text-secondary); white-space: pre-line;"></div>
+          </div>
+
+        </div>
+      </section>
+
+      <!-- Pane: 账号 -->
+      <section id="pane-account" class="tab-pane" style="display: none;">
+        <div style="max-width: 760px; margin: 0 auto; display: flex; flex-direction: column; gap: 1.5rem;">
+          <div class="table-card" style="padding: 1.75rem;">
+            <h2 style="font-size: 1.15rem; font-weight: 700; margin-bottom: 1rem;">账号信息</h2>
+            <div class="form-group">
+              <label class="form-label" for="account-username">账号名</label>
+              <div style="display: flex; gap: 0.5rem;">
+                <input type="text" id="account-username" class="form-input" placeholder="输入账号名">
+                <button type="button" id="btn-save-username" class="btn btn-secondary btn-sm" style="white-space: nowrap;">保存账号名</button>
+              </div>
+              <small id="account-role-label" style="color: var(--text-muted); font-size: 0.8rem; display: block; margin-top: 6px;"></small>
+            </div>
+          </div>
+
+          <div class="table-card" style="padding: 1.75rem;">
+            <h2 style="font-size: 1.15rem; font-weight: 700; margin-bottom: 1rem;">两步验证 (TOTP)</h2>
+            <p id="totp-status" style="font-size: 0.88rem; color: var(--text-secondary); margin-bottom: 1rem;">加载中...</p>
+            <div id="totp-setup-area" style="display: none; margin-bottom: 1rem;">
+              <div style="display: flex; gap: 1.25rem; align-items: flex-start; flex-wrap: wrap;">
+                <img id="totp-qr" alt="两步验证二维码" style="width: 220px; height: 220px; background: #fff; border-radius: 8px; padding: 6px;">
+                <div style="flex: 1; min-width: 200px;">
+                  <p style="font-size: 0.85rem; color: var(--text-secondary); margin-bottom: 0.5rem;">使用验证器 App 扫描二维码，或手动输入密钥：</p>
+                  <code id="totp-secret" style="display: block; word-break: break-all; padding: 0.6rem; border-radius: 6px; background: var(--tag-bg); margin-bottom: 0.75rem;"></code>
+                  <div style="display: flex; gap: 0.5rem;">
+                    <input type="text" id="totp-enable-code" class="form-input" placeholder="输入 6 位验证码" inputmode="numeric" maxlength="8">
+                    <button type="button" id="btn-enable-totp" class="btn btn-primary btn-sm" style="white-space: nowrap;">验证并开启</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div id="totp-enabled-area" style="display: none; margin-bottom: 1rem;">
+              <div style="display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap;">
+                <input type="text" id="totp-disable-code" class="form-input" placeholder="输入当前 6 位验证码" inputmode="numeric" maxlength="8" style="max-width: 220px;">
+                <button type="button" id="btn-disable-totp" class="btn btn-danger btn-sm">关闭两步验证</button>
+              </div>
+            </div>
+            <button type="button" id="btn-setup-totp" class="btn btn-secondary btn-sm">设置两步验证</button>
+          </div>
+
+          <div class="table-card" style="padding: 1.75rem;">
+            <h2 style="font-size: 1.15rem; font-weight: 700; margin-bottom: 1rem;">Passkey</h2>
+            <div id="passkey-list" style="display: flex; flex-direction: column; gap: 0.5rem; margin-bottom: 1rem;"></div>
+            <div style="display: flex; gap: 0.5rem; flex-wrap: wrap;">
+              <input type="text" id="passkey-name" class="form-input" placeholder="Passkey 名称（如 MacBook、手机）" style="max-width: 280px;">
+              <button type="button" id="btn-add-passkey" class="btn btn-secondary btn-sm">添加 Passkey</button>
+            </div>
           </div>
 
           <!-- Password Change -->
@@ -265,6 +348,11 @@
               </div>
               <button type="submit" class="btn btn-secondary" style="margin-top: 0.5rem;">更新管理员密码</button>
             </form>
+          </div>
+
+          <div class="table-card" id="users-card" style="padding: 1.75rem; display: none;">
+            <h2 style="font-size: 1.15rem; font-weight: 700; margin-bottom: 1rem;">账号管理</h2>
+            <div id="users-list" style="display: flex; flex-direction: column; gap: 0.75rem;"></div>
           </div>
         </div>
       </section>
@@ -694,6 +782,9 @@
     </div>
   </div>
 
-  <script src="/js/admin.js"></script>
+  <script src="/js/vendor/simplewebauthn-browser.min.js?v=8"></script>
+  <script src="/js/vendor/blueimp-md5.min.js?v=8"></script>
+  <script src="/js/shared.js?v=8"></script>
+  <script src="/js/admin.js?v=8"></script>
 </body>
 </html>

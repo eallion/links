@@ -1,33 +1,13 @@
-import { getLinks, getUnions } from "../_storage.js";
-import { requireAuth } from "../_auth.js";
+import { rpcFirst } from "../_db.js";
+import { requireAdmin } from "../_auth.js";
+import { router } from "../_http.js";
 
-export async function onRequestGet(context) {
-  const auth = await requireAuth(context);
-  if (!auth.authorized) {
-    return auth.response;
-  }
-
-  try {
-    const [links, unions] = await Promise.all([getLinks(), getUnions()]);
-    const activeLinksCount = (links || []).filter((l) => l.status === "active").length;
-    const totalLinksCount = (links || []).length;
-    const unionsCount = (unions || []).length;
-
-    return Response.json({
-      links: {
-        active: activeLinksCount,
-        total: totalLinksCount
-      },
-      unions: unionsCount,
-      timestamp: Date.now()
-    }, {
-      headers: {
-        "Content-Type": "application/json; charset=utf-8",
-        "Access-Control-Allow-Origin": "*",
-        "Cache-Control": "public, max-age=120"
-      }
-    });
-  } catch (err) {
-    return Response.json({ error: err.message }, { status: 500 });
-  }
-}
+export const onRequest = router(
+  {
+    GET: async (context) => {
+      const stats = await rpcFirst(context.authData.db, "get_admin_stats");
+      return stats || { links: { active: 0, total: 0 }, unions: 0, timestamp: Date.now() };
+    }
+  },
+  { auth: requireAdmin }
+);

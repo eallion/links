@@ -1,377 +1,202 @@
-# EdgeOne Links Manager (友情链接与博客联盟管理平台)
+# EdgeOne Links
 
-基于 **Tencent EdgeOne Makers** 构建的高性能现代化友情链接与博客联盟管理系统。深度融合 EdgeOne Blob 对象持久化存储与 EdgeOne KV 边缘加速。
+基于 EdgeOne Makers 构建的友情链接与博客联盟管理系统。采用 PostgreSQL + Blob + KV 三层存储：PostgreSQL 保存结构化业务数据，Blob 保存图片和图标文件，KV 提供公开数据的边缘快照缓存。
 
----
-
-## 特性亮点
-
-1. **强一致性无数据库架构 (Blob as Database)**：
-   - 依据 EdgeOne 官方规范，采用 `@edgeone/pages-blob` 强一致性模式 (`consistency: "strong"`) 作为持久化存储后端，无需维护传统 SQL/MongoDB 数据库。
-   - 自动生成独立命名空间 `links_store`，零配置冷启动。
-2. **边缘 KV 极速缓存 (Edge Functions + KV)**：
-   - 配备 Edge Function 入口，可读取绑定的 `links_kv` 全局变量，实现毫秒级边缘命中与极速响应。
-3. **全能友情链接管理**：
-   - 支持字段：`title`（网站名称）、`author`（作者/站长）、`protocol`（支持自定义协议，如 https://、http://、gemini:// 等）、`url`、`description`（站点说明）、`pinned`（是否置顶显示）。
-   - **多源头像支持**：
-     - **Gravatar / 多源头像智能代理**：
-       - 默认代理镜像源为 `gravatar.bluecdn.com`，系统设置中只需填入纯域名（如 `cravatar.cn`、`weavatar.com`），系统自动统一规范拼接 `/avatar/{ID}`；
-       - 友情链接头像直接调用系统设置中统一配置的 CDN 镜像源，无需在每条链接中单独配置；
-       - 头像标识 `{ID}` 智能支持三种输入格式并实时解析：
-         1. **邮箱（推荐）**：在线去除首尾空格并小写后实时计算 MD5 匹配；
-         2. **已有 MD5 哈希**：32–64 位 hex 字符串，跳过 MD5 计算直接匹配；
-         3. **QQ 号**：5–12 位纯数字，自动从 `q.qlogo.cn` 拉取 640px 高清头像。
-     - **网络图片 URL**：直接输入图片链接。
-     - **上传至 EdgeOne Blob**：图片直接上传至 EdgeOne 分布式 Blob 存储并托管。
-   - **Google Favicon API 智能自动抓取**：填写友链 URL 时，支持一键调用 Google Favicon API 抓取站点高清 Favicon 图标并自动持久化缓存至 Blob，无需手动寻找和上传。
-4. **博客联盟全流程管理**：
-   - 独立维护博客联盟成员站点（名称、域名、站长、专属图标、详细描述、自定义协议等）。
-   - 前台支持单独模块呈现与外部 Embed 挂载。
-5. **现代化响应式前台 (UI/UX)**：
-   - 提供「简约风格」、「详情风格」与「应用风格」三种交互模式，自适应暗黑/浅色模式，支持快速搜索过滤、分类浏览与状态指示。
-6. **自包含嵌入脚本 (embed.js)**：
-   - 提供无第三方依赖的独立 JavaScript 挂载脚本，内置全部 CSS 样式，自带骨架屏流光动效与 SWR 0ms 瞬间直出，自适应主题，支持通过 HTML `data-*` 属性自定义显示列数、排序规则、健康指示等。
-7. **数据备份与细粒度导入导出**：
-   - 支持全量 JSON 快照备份与一键恢复。
-   - 支持单独导出友情链接或单独导出博客联盟。
-   - 支持单独导入友情链接与单独导入博客联盟，具备智能格式解析（纯数组、对象包装或全量快照自动提取），并提供“增量合并更新”与“完全覆盖”两种导入模式。
-   - 后台各导入模块均提供标准 JSON 导入模板一键下载，直观展示字段定义与示例数据，便于编辑后安全导入。
-8. **站点健康巡检与 SSL / 域名到期监控 (EdgeOne Schedules + Blob 缓存)**：
-   - **最低开销探测**：HTTP 连通性首选轻量 `HEAD` 请求（零 HTML 负载，超短超时熔断）；SSL 证书基于 Node.js 原生 `node:tls` 握手读取到期日与证书链（握手完毕立刻销毁 Socket）；
-   - **ICANN RDAP 域名过期检测与长效缓存**：支持通过国际规范 RDAP RESTful JSON 接口获取顶级域名注册到期时间，实行 15 天本地长效持久化缓存，有效规避高频限流；
-   - **边缘自动化定时巡检**：原生结合 `edgeone.json` 的 `schedules` 任务，每天凌晨 04:00 自动巡检一次，采用微并发池（4并发）受控执行，总耗时仅数秒，产生近乎为零的云资源消耗；
-   - **全端健康状态微标指示**：前台门户与 `embed.js` 卡片右上角渲染 HTTP 状态微标（绿色正常 / 红色异常，悬停仅显示 HTTP 状态代码），第二行域名前呈现 SSL 证书状态锁（绿色有效 / 红色无效，移除曲别针图标），域名后仅在到期时呈现预警图标；管理后台提供状态胶囊与一键体检/巡检。
-
----
-
-## 目录结构
+## 架构
 
 ```text
-.
-├── index.html                  # 前台展示主页（上部联盟、下部友链、支持简约/详情/应用风格与登录弹窗）
-├── admin.html                  # 管理控制台界面（链接/联盟/设置/备份/健康巡检）
-├── css/
-│   ├── style.css               # 现代化设计系统与自适应主题（含健康指示微标）
-│   └── admin.css               # 管理控制台交互样式
-├── js/
-│   ├── app.js                  # 门户前端逻辑（Turnstile 人机验证、健康状态指示）
-│   ├── embed.js                # 独立自包含嵌入脚本（内置完整样式、参数化挂载、健康状态指示）
-│   └── admin.js                # 后台业务逻辑（CRUD、MD5计算、Favicon抓取、一键体检）
-├── cloud-functions/            # Node.js 20.x 云函数
-│   └── api/
-│       ├── _storage.js         # Blob 强一致存储封装与默认数据源
-│       ├── _auth.js            # 认证授权与 Token 校验
-│       ├── _health.js          # 健康巡检核心引擎 (HEAD连通性/TLS证书/RDAP域名到期/并发池)
-│       ├── public/
-│       │   ├── links.js        # 公开链接列表 API (含 health 指标)
-│       │   └── stats.js        # 统计数据 API（需鉴权）
-│       ├── admin/
-│       │   ├── auth.js         # Turnstile 校验、登录与密码修改
-│       │   ├── links.js        # 友链 CRUD
-│       │   ├── unions.js       # 博客联盟 CRUD
-│       │   ├── settings.js     # 站点设置与 Turnstile 密钥管理
-│       │   ├── health.js       # 健康巡检管理与定时任务触发入口
-│       │   └── sync-kv.js      # 数据导入导出（支持全量及单独导入导出友链与博客联盟）
-│       ├── file.js             # Blob 文件资源直读服务 (Content-Type + 缓存头)
-│       ├── upload.js           # 本地图片上传至 EdgeOne Blob
-│       └── favicon.js          # Google Favicon 抓取并缓存至 Blob
-├── edge-functions/             # Edge Functions (V8 边缘运行时)
-│   └── api/
-│       └── edge-links.js       # 基于 EdgeOne KV 的边缘极速只读接口
-├── edgeone.json                # EdgeOne 边缘网关路由、定时触发巡检与全局 CORS 配置
-├── package.json
-├── pnpm-lock.yaml
-└── README.md
+浏览器/嵌入脚本
+  -> GET /api/links                     Edge Function (V8)
+     -> KV: links_kv / public:links:v1  命中直接返回（含 ETag/304）
+     -> 未命中或过期回源 GET /api/public/links
+  -> GET /api/public/links              Cloud Function (Node.js)
+     -> PostgreSQL RPC: get_public_data 单次查询
+
+管理端 /api/admin/*                     Cloud Function (Node.js)
+  -> JWT 鉴权 -> PostgreSQL Data API（仅服务端持有 LINKS_SECRET_KEY）
+
+图片上传/读取
+  -> POST /api/upload-url 获取 Blob 预签名 URL -> 浏览器直接 PUT Blob
+  -> GET /api/file?key=... 读取 Blob（强一致，长缓存）
 ```
 
----
+- **PostgreSQL**：数据库 `links`，表 `site_settings`、`links`、`unions`、`link_health`、`accounts`、`passkeys`。六张表均开启 RLS 且只允许服务端私钥角色访问；浏览器不直接访问 Data API。数据库结构由 `db/migrations/` 在部署时自动迁移。
+- **Blob**：命名空间 `links_store`，使用 `@edgeone/pages-blob` 强一致性（`consistency: "strong"`）。只保存 `uploads/`、`favicons/` 等二进制对象，不再读取 `data/*.json`。
+- **KV**：Edge Function 全局绑定变量 `links_kv`，保存公开 JSON 快照。KV 是最终一致性（最长约 60 秒同步），只作为可丢弃的边缘缓存；失败时自动回源 PostgreSQL。管理接口永远直接读取 PostgreSQL。
+- **公开缓存**：KV 快照默认 30 秒后台刷新，超过刷新周期时先返回旧快照再异步更新；公开接口返回 ETag 并支持 `If-None-Match` 304。管理端保存后公开页可能存在短时间缓存延迟。
+- **EdgeOne Makers 能力**：Cloud Functions（Node.js 20.x 运行时）、Edge Functions（V8）、PostgreSQL Data API 与部署迁移、Blob、KV、Schedules 定时任务、`edgeone.json` 统一响应头与缓存配置。
 
-## 本地开发与测试
+## 开发要求
 
-### 1. 安装项目依赖
+- Node.js `>= 20`（Cloud Functions 运行时为 Node.js 20.x）。
+- pnpm `9.15.4`（项目使用 `pnpm-lock.yaml`）。
+- Makers CLI `>= 1.0.2`：
+  ```bash
+  npm install -g @edgeone/makers@1.0.2
+  makers -v
+  ```
+- 目录职责：
+  - `cloud-functions/api/`：管理 API、公开回源、图片上传/读取、健康巡检。
+  - `edge-functions/api/links.js`：公开接口的 KV 边缘缓存入口。
+  - `db/migrations/0001_init.sql`：业务表、索引、SQL 函数、RLS、权限。
+  - `db/migrations/0002_accounts.sql`：账号、Passkey 表，账号注册函数，旧管理员密码哈希迁移。
+  - `db/migrations/0003_cleanup.sql`：孤立健康/Passkey 记录清理函数，旧默认 Gravatar 镜像迁移。
+  - `js/`、`css/`、`index.html`、`admin.html`：静态前端；无打包步骤。
+  - `js/vendor/blueimp-md5.min.js`：固定版本的浏览器端 MD5 库，用于头像预览计算。
+- 核心服务端依赖：`@edgeone/makers-pg`、`@edgeone/pages-blob`（`>=0.0.21`）、`jose`、`zod`、`tldts`、`ssl-checker`、`p-limit`、`otplib`、`qrcode`、`@simplewebauthn/server`。
+- 浏览器静态依赖：`blueimp-md5`、`@simplewebauthn/browser`（固定版本，位于 `js/vendor/`）。
+- 服务端代码只能通过 `context.env` 读取环境变量，禁止 `process.env`；禁止把 `LINKS_SECRET_KEY`、`sk_` 开头的私钥或 `.env` 提交到仓库。
+
+### 环境变量
+
+| 变量 | 来源 | 说明 |
+|---|---|---|
+| `LINKS_URL` | PostgreSQL 绑定（前缀 `LINKS`）或 `makers env pull` | PostgreSQL Data API 地址，仅服务端使用 |
+| `LINKS_PUBLISHABLE_KEY` | PostgreSQL 绑定 | 当前架构浏览器不使用，不放入前端代码 |
+| `LINKS_SECRET_KEY` | PostgreSQL 绑定 | 服务端私钥，仅 Cloud Functions 使用，禁止暴露给浏览器、Edge Function、日志 |
+| `TURNSTILE_SITE_KEY` | 项目环境变量（可选） | Turnstile 未在后台设置中配置时的站点 key |
+| `TURNSTILE_SECRET_KEY` | 项目环境变量（可选） | Turnstile 服务端校验 secret |
+| `WEBAUTHN_RP_ID` | 项目环境变量（可选） | Passkey Relying Party ID，默认取请求域名 |
+| `WEBAUTHN_ORIGIN` | 项目环境变量（可选） | Passkey 允许的 Origin，默认取请求 Origin；本地开发或反代场景可显式指定 |
+
+- KV 命名空间变量名必须是 `links_kv`，在 Edge Function 中作为全局变量直接使用（不是 `context.env.links_kv`）。
+- 绑定数据库或修改变量前缀后必须重新部署，平台会在下一次部署注入 `<PREFIX>_*` 变量。
+- 本地 `.env` 会被 `makers env pull` / `makers dev` 写入，已在 `.gitignore` 中忽略，不要提交。
+
+## 本地 DEV
+
+1. 关联项目并拉取环境变量（需要已登录并有项目权限）：
+   ```bash
+   pnpm install
+   makers login
+   makers link
+   makers env pull
+   ```
+   `.env` 会包含私钥，确认其未被 Git 跟踪。
+
+2. 确认本地开发环境：
+   - PostgreSQL `links` 已绑定到项目，变量前缀 `LINKS`。
+   - 控制台已启用 KV 并创建命名空间，绑定变量名为 `links_kv`。
+   - Blob 沿用 `links_store` 命名空间（首次使用可由 SDK 自动创建）。
+   - 首次部署且 `accounts` 表为空时，登录页会显示注册入口，首个注册账号自动成为管理员；之后注册由后台系统设置「开放账号注册」控制（默认关闭）。
+   - 本地 Passkey 调试如使用 `localhost` 与 `127.0.0.1` 混用，可按需配置 `WEBAUTHN_RP_ID=localhost` 和 `WEBAUTHN_ORIGIN=http://localhost:8088`。
+
+3. 启动本地开发服务器（Blob/KV 本地调试需要项目已关联）：
+   ```bash
+   pnpm dev
+   # 等价于：makers dev -n links-manager
+   ```
+   默认通过 `http://127.0.0.1:8088/` 访问。不要用 `python -m http.server`、`npx serve` 或 `file://` 代替 `makers dev`，否则 Blob 凭据、Cloud Functions 路由、Edge Functions 与中间件不会生效。
+
+4. 常见问题：
+   - `LINKS_URL` / `LINKS_SECRET_KEY` 未定义：绑定后需要重新部署；本地重新执行 `makers env pull`。
+   - 页面能打开但接口失败：确认项目已 `makers link`，并查看 `makers dev` 终端输出。
+   - KV 未命中会回源 PostgreSQL；若 KV 全局变量未绑定，`/api/links` 仍会回源但不会命中缓存。
+   - Edge Functions 是 V8 运行时：不能使用 Node.js 内置模块或 npm 包，不要在其中读取 PostgreSQL 密钥。
+   - Blob 读写必须使用 `getStore({ name: "links_store", consistency: "strong" })`；旧版本 SDK 会导致写入后读到旧值。
+
+## 本地测试
+
+启动本地 DEV 后，可使用以下步骤做冒烟测试（本地命令示例使用 `127.0.0.1:8088`；如环境有代理可加 `--noproxy '*'`）：
+
+1. **公开读取**
+   ```bash
+   curl -i http://127.0.0.1:8088/api/links
+   curl -i http://127.0.0.1:8088/api/public/links
+   ```
+   预期：200 JSON；再次携带返回的 `ETag` 请求应返回 304。回源接口应返回设置、友链、联盟数据。
+
+2. **管理登录、账号与权限**
+   - 打开 `/admin.html`，使用账号名 + 密码登录；首个账号为管理员，后续注册账号为普通用户。
+   - 未携带 `Authorization: Bearer <token>` 请求任意 `/api/admin/*` 应返回 401；普通用户访问管理接口应返回 403。
+   - 修改密码后旧 token 应返回 401，新 token 可继续使用；账号页支持修改自己的账号名。
+   - 管理员可在「账号」页修改任意账号名、提升/降级角色（至少保留一个管理员）。
+   - 账号页可设置 TOTP 两步验证（扫描二维码并输入 6 位验证码开启）；开启后登录需要第二步验证码。
+   - 账号页可添加/删除 Passkey；登录页支持「使用 Passkey 登录」。
+   - 后台系统设置可开启/关闭账号注册；关闭时注册接口返回 403。
+   - 后台「系统设置 → 存储清理」可先扫描、确认后清理未引用的 Blob 文件、未使用的 KV 键和 PostgreSQL 孤立记录。
+   - 使用 `LINKS_PUBLISHABLE_KEY` 直接访问 PostgreSQL Data API 时，六张表和 SQL 函数均应无权访问（42501 或无结果）。
+
+3. **CRUD 与导入导出**
+   - 新增、编辑、删除友链/联盟；确认列表刷新后数据持久，刷新页面仍存在。
+   - 通过 `/api/admin/backup` 导出全量/友链/联盟 JSON，再使用合并或覆盖模式导入；核对数量与内容。
+   - 设置保存后重新读取，确认 Turnstile secret 只返回掩码。
+
+4. **Blob 图片**
+   - 在后台选择图片上传，确认返回 `/api/file?key=...` 可访问，`Cache-Control` 为长期缓存。
+   - `GET /api/file?key=../` 或非 `uploads/`、`favicons/` 前缀应返回 403。
+   - 后台图标抓取或批量缓存后，确认链接/联盟数据中的 key 已写入 PostgreSQL。
+
+5. **健康巡检**
+   - 单条链接“重新体检”和全量“健康巡检”成功；`link_health` 每链接仅保留最新一行。
+   - 定时任务触发请求（携带 `x-edgeone-schedule` 或 `x-cron-trigger` 头，或 User-Agent 含 `edgeone-schedule`）可无管理员 token 执行巡检。
+
+6. **数据迁移与性能基线（首次切换时执行）**
+   - 先通过旧后台导出完整 JSON 备份并保存。
+   - 调用临时迁移端点核对返回的 `imported` 与 `rejected` 列表，按 `PLAN.md` 校验数量、ID 和抽样字段。
+   - 如需压测性能，可在固定并发下对 `/api/links`、`/api/public/links` 记录 RPS 与 p50/p95 延迟。
+
+## 部署细节
+
+### 部署前检查清单
+
+1. **PostgreSQL**：数据库 `links` 已创建并绑定到当前项目，变量前缀为 `LINKS`；确认 `LINKS_URL`、`LINKS_PUBLISHABLE_KEY`、`LINKS_SECRET_KEY` 在部署后注入。
+2. **KV**：控制台启用 KV，创建命名空间，绑定到当前项目，变量名必须为 `links_kv`。
+3. **Blob**：继续使用 `links_store` 命名空间；已有 `uploads/`、`favicons/` 资源保留不迁移。
+4. **迁移配置**：`edgeone.json` 包含：
+   ```json
+   "integrations": {
+     "postgres": {
+       "migrations": "db/migrations"
+     }
+   }
+   ```
+   并保留 `/api/*`、`/css/*`、`/js/*` 响应头与每日巡检 `schedules` 配置。
+5. **管理员初始化**：全新数据库部署后直接打开登录页注册首个账号，该账号自动成为管理员；无需配置任何管理员密码环境变量。升级已有数据库时，`0002_accounts.sql` 会把原 `site_settings.data.adminPasswordHash` 迁移为账号 `admin`，旧密码可继续登录并自动升级为 scrypt。
+
+### 部署方式：优先使用控制台面板部署
+
+本项目优先通过 EdgeOne Makers 控制台面板部署，不需要在本地安装或执行 CLI。
+
+#### 面板部署步骤
+
+1. 登录 EdgeOne Makers 控制台，进入本项目。
+2. 在「存储 / 数据库」确认 PostgreSQL 数据库 `links` 已绑定，变量前缀为 `LINKS`；在「KV 存储」确认命名空间已绑定全局变量 `links_kv`。绑定或修改前缀后必须在面板重新部署，变量才会注入。
+3. 在项目「环境变量」按需配置 `TURNSTILE_SITE_KEY`、`TURNSTILE_SECRET_KEY`、`WEBAUTHN_RP_ID`、`WEBAUTHN_ORIGIN`；不要把 `.env` 上传到仓库。环境变量修改后同样需要重新部署生效。
+4. 在项目部署设置中确认代码来源、仓库和分支。将代码提交并推送到对应分支后，面板自动触发构建部署；如果面板提供手动「部署 / 重新部署」按钮，也可以在面板中直接触发。
+5. 面板使用项目根目录的 `package.json` 和 `pnpm-lock.yaml` 安装依赖。本项目是静态前端 + Cloud Functions + Edge Functions，没有额外前端构建产物；如面板要求填写安装命令可填 `pnpm install`，构建命令留空或跳过。
+6. 在面板「部署日志 / 构建日志」确认：
+   - 依赖安装成功；
+   - `db/migrations/0001_init.sql`、`db/migrations/0002_accounts.sql`、`db/migrations/0003_cleanup.sql` 执行成功；
+   - Cloud Functions 和 Edge Function `edge-functions/api/links.js` 部署成功；
+   - 环境变量已注入，PostgreSQL 和 KV 绑定生效。
+7. 部署完成后在浏览器验证：
+   - `GET /api/links` 返回 200 与 ETag；再次请求带 `If-None-Match` 返回 304。
+   - 首次打开 `/admin.html` 注册首个管理员账号，或使用迁移后的 `admin` 账号登录。
+   - 后台增删改查、设置保存、Blob 上传、健康巡检、备份导入导出正常。
+   - 控制台 PostgreSQL「表结构」页确认六张表 RLS 已开启、`anon`/`authenticated` 无权限、无公开策略。
+   - 检查面板函数日志无缺少环境变量、KV 未绑定或 Data API 权限错误。
+
+#### 命令行部署（备选）
+
+只有在不使用控制台面板 Git 集成/手动部署时才使用命令行：
 
 ```bash
 pnpm install
+makers deploy
 ```
 
-### 2. 启动本地开发预览
+命令行部署前按 Makers Skills 要求确认 `makers` CLI `>= 1.0.2`、已完成登录并关联项目，并按所在环境使用对应部署参数。
 
-由于项目使用了 EdgeOne Blob，推荐携带 `-n <项目名>` 启动以避免沙箱中交互式询问挂起：
+### 历史 Blob 数据迁移说明
 
-```bash
-pnpm dev
-# 或执行：edgeone makers dev -n links-manager
-```
+当前仓库不再读取旧 Blob 的 `data/*.json`，临时迁移端点 `migrate-blob.js` 在历史数据迁移完成后已移除。已迁移数据继续通过 PostgreSQL 管理；旧 `data/*.json` 仅作为冷备份保留。
 
-本地服务默认监听 `http://localhost:8088/`。
+如需重新导入历史 JSON 备份，请使用后台「数据备份」页的全量/分项导入功能（需符合当前数据格式）；图片仍从 Blob `links_store` 的 `uploads/`、`favicons/` 读取。
 
----
+### 回滚与注意事项
 
-## 部署到 EdgeOne Makers China
-
-本项目提供两种部署方式：**控制台网页部署**（推荐用于生产环境及 Git 持续集成）与 **CLI 命令行部署**（适合本地快速发布与调试）。
-
-### 方式一：EdgeOne Makers 控制台网页部署（推荐）
-
-#### 第一步：将代码推送至远程 Git 仓库
-将当前项目代码提交并推送到您常用的 Git 托管平台（GitHub、GitLab、Gitee 或 CODING）。
-
-#### 第二步：登录 EdgeOne 控制台并创建项目
-1. 访问腾讯云 EdgeOne Pages 控制台：[https://console.cloud.tencent.com/edgeone/pages](https://console.cloud.tencent.com/edgeone/pages)。
-2. 点击页面右上角的 **「新建项目」**（或「导入项目」）。
-3. 选择 **「通过 Git 仓库导入」**，并完成对应 Git 平台的授权。
-4. 在仓库列表中选中本项目的 Git 仓库，点击 **「开始配置」**。
-
-#### 第三步：构建与运行时核心配置
-在项目构建配置页面，按以下规范填写：
-
-| 配置项 | 推荐值 | 说明 |
-| :--- | :--- | :--- |
-| **项目名称 (Project Name)** | `links-manager` | 自定义英文字符名称 |
-| **框架预设 (Framework)** | **None** | 原生静态 + 云函数架构，选择 None |
-| **根目录 (Root Directory)** | `./` | 项目根目录 |
-| **包管理器 (Package Manager)** | **pnpm** | 匹配 `pnpm-lock.yaml` |
-| **构建命令 (Build Command)** | `pnpm install` 或留空 | 无需编译前端，安装依赖即可 |
-| **输出目录 (Output Directory)** | `./` | 使静态文件、`cloud-functions/`、`edge-functions/` 全部生效 |
-| **Node.js 版本** | **20.x** | 云函数运行时环境 |
-
-#### 第四步：环境变量配置 (Environment Variables)
-在部署配置页面的「环境变量」区域添加以下变量（可根据实际需要调整）：
-
-| 变量名称 | 必填 | 示例 / 说明 |
-| :--- | :---: | :--- |
-| `TURNSTILE_SITE_KEY` | 否 | Cloudflare Turnstile 站点密钥（未配置时默认使用测试公钥） |
-| `TURNSTILE_SECRET_KEY` | 否 | Cloudflare Turnstile 服务端私钥（未配置时默认使用测试私钥） |
-| `GRAVATAR_MIRROR` | 否 | `gravatar.bluecdn.com`（默认镜像域名，只需填入纯域名，如 cravatar.cn / weavatar.com） |
-| `ADMIN_SECRET_KEY` | 否 | 管理员后台登录密码（配置后优先直接作为管理密码登录；未配置时使用初始密码 `admin123`） |
-
-#### 第五步：存储资源开通与绑定
-
-1. **Blob 存储（必选，主数据库）**：
-   - EdgeOne Makers 的 `@edgeone/pages-blob` 会在代码首次读写时自动在当前项目下初始化 `links_store` 命名空间，无需手动预建。
-   - 部署完成后可在项目详情的「存储」标签页查看 Blob 对象的读写指标与文件列表。
-2. **KV 存储（可选，用于边缘加速）**：
-   - 进入 EdgeOne 控制台左侧菜单的 **「KV 存储」** 页面。
-   - 点击 **「申请开通」**（若尚未开通），随后点击 **「新建命名空间」**，输入命名空间名称（如 `links_kv`）。
-   - 创建成功后，进入刚才新建的项目详情页，选择 **「KV 存储」** 选项卡。
-   - 点击 **「关联命名空间」**：
-     - 选择命名空间：`links_kv`
-     - **变量名称必须填写为**：`links_kv`（严格匹配 `edge-functions/api/edge-links.js` 中调用的全局变量名）。
-     - 保存绑定。
-
-#### 第六步：触发构建与上线
-1. 点击 **「保存并部署」**。
-2. 平台将自动拉取代码、执行 `pnpm install` 并部署边缘网关和云函数。
-3. 部署完成后，控制台将生成专属的预览与生产域名（如 `https://links-manager-xxxx.edgeone.cool`）。
-4. 访问 `https://<分配的域名>/admin.html`，即可进入后台开始录入友链。
-
----
-
-### 方式二：EdgeOne CLI 命令行部署
-
-#### 1. 安装 CLI 工具
-确保全局安装版本 ≥ `1.6.0`：
-```bash
-npm install -g edgeone@latest
-```
-
-#### 2. 设置上下文环境变量
-```bash
-export EDGEONE_CAMPUS=china
-```
-
-#### 3. 登录认证（中国站）
-中国站仅支持 API Token 模式进行 CLI 身份验证：
-```bash
-edgeone login --site china
-```
-或直接通过 Token 静默登录：
-1. 访问 [EdgeOne 密钥管理控制台](https://console.cloud.tencent.com/edgeone/pages?tab=settings) 创建 API Token。
-2. 运行 `edgeone login --token <你的API_TOKEN>`。
-
-#### 4. 执行部署
-在项目根目录下直接运行：
-```bash
-edgeone makers deploy
-```
-
----
-
-## 自定义域名绑定与 SSL 证书
-
-1. 登录 EdgeOne 控制台，进入项目详情页。
-2. 点击 **「域名管理」** -> **「添加自定义域名」**（例如 `links.yourdomain.com`）。
-3. 根据系统提示，前往您的 DNS 域名服务商（如腾讯云 DNSPod、Cloudflare、阿里云 DNS 等）添加一条 `CNAME` 解析记录，指向 EdgeOne 提供的 CNAME 地址。
-4. EdgeOne 将自动申请并签发免费的 SSL/TLS 证书，通常在 5 ~ 15 分钟内解析生效并开启全球 CDN 加速。
-
----
-
-## 初始管理凭证与系统配置
-
-- **管理后台入口**：`/admin.html`（或前台 `/` 验证通过后自动进入）
-- **初始管理密码**：`admin123`
-- **安全建议**：
-  1. 首次部署登录后，请立即进入 **「系统设置」** 页面修改默认密码；
-  2. 若在生产环境中需要固定密码，可通过环境变量 `ADMIN_SECRET_KEY` 指定；
-  3. 支持随时点击 **「数据备份」** 导出全量 JSON 备份，防止误操作。
-
----
-
-## 公开 API 接口规范
-
-### 1. 获取友情链接与博客联盟数据
-- **路径**：`GET /api/public/links`
-- **查询参数**：
-  - `category`（可选）：`all`（默认返回全部）、`links`（仅返回友链）、`unions`（仅返回联盟）。
-- **请求示例**：
-  ```bash
-  curl -X GET "https://<你的域名>/api/public/links?category=all"
-  ```
-- **响应示例**：
-  ```json
-  {
-    "title": "友情链接 - EdgeOne",
-    "description": "连接彼此，共享价值",
-    "favicon": "/api/file?key=favicon.png",
-    "links": [
-      {
-        "id": "link_1710000000000",
-        "title": "示例博客",
-        "author": "张三",
-        "url": "https://example.com",
-        "description": "专注全栈与边缘计算",
-        "avatar": "https://gravatar.bluecdn.com/avatar/xxxxxxxx",
-        "favicon": "https://www.google.com/s2/favicons?domain=example.com&sz=128",
-        "pinned": true,
-        "order": 1,
-        "health": {
-          "status": "healthy",
-          "httpCode": 200,
-          "sslValid": true,
-          "sslDays": 85,
-          "domainDays": 320,
-          "checkedAt": 1710005000000
-        }
-      }
-    ],
-    "unions": [
-      {
-        "id": "union_1710000000000",
-        "name": "开往-友链接力",
-        "url": "https://www.travellings.cn",
-        "author": "开往项目组",
-        "description": "一个链接，带你探索未知世界",
-        "iconLight": "/api/file?key=unions/travellings-light.png",
-        "iconDark": "/api/file?key=unions/travellings-dark.png",
-        "websiteIcon": "/api/file?key=unions/travellings.png",
-        "order": 1
-      }
-    ]
-  }
-  ```
-
-### 2. 统计数据接口 (仅限管理员凭证调用)
-- **路径**：`GET /api/public/stats`
-- **认证**：需要在请求头中携带管理员 Token：`Authorization: Bearer <admin_token>`
-- **响应示例**：
-  ```json
-  {
-    "linksCount": 35,
-    "unionsCount": 6,
-    "lastUpdated": 1710000000000
-  }
-  ```
-
-### 3. Blob 静态文件托管接口
-- **路径**：`GET /api/file?key=<blob_key>`
-- **说明**：提供对上传到 EdgeOne Blob 中的头像、博客联盟图标及缓存 Favicon 的直链访问，内置严格防目录穿越限制与 CDN 长期强缓存响应头。
-
----
-
-## 外部博客极简挂载 (Embed)
-
-只需在博客的友链页面或 Markdown 挂载一个 HTML 容器并引入 `embed.js`，即可呈现全功能交互。
-
-### 1. 最简挂载
-```html
-<div id="links"></div>
-<script src="https://<你的域名>/js/embed.js" defer></script>
-```
-
-### 2. 声明式参数配置 (HTML data-* 属性)
-```html
-<div id="links"
-     data-api="https://<你的域名>"
-     data-style="detailed"
-     data-shuffle="true"
-     data-columns="detailed:3,simple:4,app:6"
-     data-show-switcher="true"
-     data-show-unions="true"
-     data-show-links="true"
-     data-show-health="true"
-     data-theme="auto"
-     data-limit="0">
-</div>
-<script src="https://<你的域名>/js/embed.js" defer></script>
-```
-
-### 3. 编程式调用 (JavaScript API)
-```html
-<div id="custom-links-container"></div>
-<script src="https://<你的域名>/js/embed.js"></script>
-<script>
-  window.addEventListener("DOMContentLoaded", () => {
-    window.EdgeOneLinks.init({
-      el: "#custom-links-container",
-      api: "https://<你的域名>",
-      style: "detailed",
-      shuffle: true,
-      columns: { detailed: 3, simple: 4, app: 6 },
-      showSwitcher: true,
-      showUnions: true,
-      showLinks: true,
-      showHealth: true,
-      theme: "auto",
-      rememberStyle: true
-    });
-  });
-</script>
-```
-
-### 4. 挂载参数规范
-
-| 配置项 (JS) | HTML 属性 | 类型 | 默认值 | 说明 |
-| :--- | :--- | :---: | :---: | :--- |
-| `el` | `data-el` | String | `'#links'` | 挂载目标选择器（支持 `#links`、`#links-container` 等） |
-| `api` | `data-api` | String | `自动探测` | API 数据服务源地址（未配置时自动嗅探 `<script src>` 所在域名） |
-| `style` | `data-style` | String | `'detailed'` | 默认卡片风格：`'detailed'`（详情）、`'simple'`（简约）、`'app'`（应用） |
-| `shuffle` | `data-shuffle` | Boolean | `true` | 是否随机乱序排列友情链接 |
-| `columns` | `data-columns` | Object/String | `'auto'` | 列数规则：支持复合设定（如 `'detailed:3,simple:4,app:6'` 或 `'3,4,6'`）、单值（如 `3`，简约与应用模式智能递增衍生）或 `'auto'`（按卡片最佳尺寸响应式流式排版） |
-| `columnsDetailed` | `data-columns-detailed` | Number/String | `null` | 详情风格专属列数（优先于 `columns`） |
-| `columnsSimple` | `data-columns-simple` | Number/String | `null` | 简约风格专属列数（优先于 `columns`） |
-| `columnsApp` | `data-columns-app` | Number/String | `null` | 应用风格专属列数（优先于 `columns`） |
-| `showSwitcher` | `data-show-switcher` | Boolean | `true` | 是否展示卡片风格切换按钮 |
-| `showPoweredBy` | `data-show-powered-by` | Boolean | `true` | 是否在风格切换器前展示 Powered by Links 徽标 |
-| `showSearch` | `data-show-search` | Boolean | `true` | 是否展示友链实时搜索框 |
-| `showUnions` | `data-show-unions` | Boolean | `true` | 是否展示“博客联盟”模块 |
-| `showLinks` | `data-show-links` | Boolean | `true` | 是否展示“友情链接”模块 |
-| `showHealth` | `data-show-health` | Boolean | `true` | 是否展示友链健康巡检状态指示点（绿/黄/红微标） |
-| `theme` | `data-theme` | String | `'auto'` | 主题适配：`'auto'`（随博客/系统）、`'dark'`、`'light'` |
-| `limit` | `data-limit` | Number | `0` | 友链最大展示数量（`0` 表示全部展示） |
-| `rememberStyle` | `data-remember-style` | Boolean | `true` | 是否在本地持久化用户切换后的风格选择 |
-| `rememberShuffle` | `data-remember-shuffle` | Boolean | `true` | 是否在本地持久化用户切换后的随机显示偏好 |
-| `target` | `data-target` | String | `'_blank'` | 链接打开目标窗口 |
-| `rel` | `data-rel` | String | `'noopener noreferrer'` | 链接安全性 rel 属性 |
-
----
-
-## 常见问题与排查 (Troubleshooting)
-
-1. **部署后静态页面 404 或云函数无法调用**：
-   - 确认在控制台配置的「根目录」为 `./`，「输出目录」为 `./`。
-   - 确认云函数均位于 `cloud-functions/` 目录下且文件携带 `.js` 扩展名。
-2. **Turnstile 人机验证报错**：
-   - 若未配置自己的 Cloudflare 密钥，系统默认使用测试密钥，在部分网络环境下可能需要点击验证框确认。
-   - 配置正式密钥时，请确保 Cloudflare Turnstile 后台添加了您的 EdgeOne 域名与自定义域名。
-3. **KV 边缘缓存未命中**：
-   - 确认在控制台将命名空间关联到项目时，变量名称精确设置为 `links_kv`（不能使用下划线以外的特殊字符或大小写不一致）。
+- 切换前的旧部署提交与 JSON 备份应保留；新版本上线并产生写入后，回滚到旧版本不会自动回写 Blob，请先确认是否有新数据需要导出。
+- PostgreSQL 数据库、Blob 命名空间、KV 命名空间属于项目资源，不要随意删除或解绑；解绑或修改前缀后必须重新部署。
+- 公开数据通过 KV 缓存时有短暂的最终一致性延迟；需要立即确认管理结果时查看后台管理接口，不要依赖公开接口即时刷新。
+- 不要提交 `.env`、`.env.local`、真实 `sk_` 私钥或任何生产密钥到 Git。

@@ -1,4 +1,5 @@
-import { getLinksStore } from "./_storage.js";
+import { getBlobStore } from "./_favicon.js";
+import { router } from "./_http.js";
 
 const MIME_TYPES = {
   png: "image/png",
@@ -11,39 +12,31 @@ const MIME_TYPES = {
   json: "application/json"
 };
 
-export async function onRequestGet({ request }) {
-  const url = new URL(request.url);
-  const key = url.searchParams.get("key");
-
-  if (!key) {
-    return new Response("Missing key parameter", { status: 400 });
-  }
-
-  // Security check: prevent directory traversal and disallow access to internal data files
-  if (key.includes("..") || key.startsWith("/") || (!key.startsWith("uploads/") && !key.startsWith("favicons/"))) {
-    return new Response("Forbidden: Access denied", { status: 403 });
-  }
-
-  try {
-    const store = getLinksStore();
-    const buffer = await store.get(key, { type: "arrayBuffer" });
-
-    if (!buffer) {
-      return new Response("Not found", { status: 404 });
+export const onRequest = router({
+  GET: async ({ request }) => {
+    const key = new URL(request.url).searchParams.get("key") || "";
+    if (!key) return new Response("Missing key parameter", { status: 400 });
+    if (key.includes("..") || key.startsWith("/") || (!key.startsWith("uploads/") && !key.startsWith("favicons/"))) {
+      return new Response("Forbidden: Access denied", { status: 403 });
     }
-
+    const store = getBlobStore();
+    const ifNoneMatch = request.headers.get("if-none-match") || "";
+    if (ifNoneMatch) {
+      const meta = await store.getMetadata(key);
+      if (!meta) return new Response("Not found", { status: 404 });
+      if (meta.etag && ifNoneMatch === meta.etag) {
+        return new Response(null, { status: 304, headers: { ETag: meta.etag } });
+      }
+    }
+    const buffer = await store.get(key, { type: "arrayBuffer" });
+    if (!buffer) return new Response("Not found", { status: 404 });
     const ext = key.split(".").pop()?.toLowerCase() || "";
-    const contentType = MIME_TYPES[ext] || "application/octet-stream";
-
     return new Response(buffer, {
       status: 200,
       headers: {
-        "Content-Type": contentType,
-        "Cache-Control": "public, max-age=86400, s-maxage=604800",
-        "Access-Control-Allow-Origin": "*"
+        "Content-Type": MIME_TYPES[ext] || "application/octet-stream",
+        "Cache-Control": "public, max-age=31536000, immutable"
       }
     });
-  } catch (err) {
-    return new Response("Error reading file: " + err.message, { status: 500 });
   }
-}
+});

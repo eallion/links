@@ -1,73 +1,48 @@
-import { getLinksStore } from "./_storage.js";
-import { requireAuth } from "./_auth.js";
+import crypto from "node:crypto";
+import { getBlobStore } from "./_favicon.js";
+import { requireAdmin } from "./_auth.js";
+import { HttpError, router } from "./_http.js";
 
-export async function onRequestPost(context) {
-  const { request } = context;
-  const auth = await requireAuth(context);
-  if (!auth.authorized) {
-    return auth.response;
-  }
+const CATEGORIES = new Set(["avatars", "favicons", "icons", "misc"]);
+const EXT_TYPES = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  webp: "image/webp",
+  gif: "image/gif",
+  ico: "image/x-icon"
+};
+const MAX_SIZE = 5 * 1024 * 1024;
 
-  const store = getLinksStore();
-  const contentType = request.headers.get("content-type") || "";
-
-  try {
-    let filename = "";
-    let buffer = null;
-    let category = "avatars"; // avatars | icons | misc
-
-    if (contentType.includes("multipart/form-data")) {
-      const formData = await request.formData();
-      const file = formData.get("file");
-      category = formData.get("category") || "avatars";
-
-      if (!file || typeof file === "string") {
-        return Response.json({ error: "No file provided" }, { status: 400 });
+export const onRequest = router(
+  {
+    POST: async (context) => {
+      const contentType = context.request.headers.get("content-type") || "";
+      if (!contentType.includes("multipart/form-data")) {
+        throw new HttpError(400, "请使用 multipart/form-data 上传文件");
       }
-
-      filename = file.name || "upload.png";
-      buffer = await file.arrayBuffer();
-    } else if (contentType.includes("application/json")) {
-      const body = await request.json();
-      category = body.category || "avatars";
-      filename = body.name || "upload.png";
-
-      if (!body.base64) {
-        return Response.json({ error: "Missing base64 data" }, { status: 400 });
-      }
-
-      // Strip data:image/...;base64, prefix if present
-      const cleanBase64 = body.base64.replace(/^data:image\/[a-z0-9+.-]+;base64,/i, "");
-      const binaryStr = atob(cleanBase64);
-      const len = binaryStr.length;
-      const bytes = new Uint8Array(len);
-      for (let i = 0; i < len; i++) {
-        bytes[i] = binaryStr.charCodeAt(i);
-      }
-      buffer = bytes.buffer;
-    } else {
-      return Response.json({ error: "Unsupported Content-Type" }, { status: 400 });
+      const form = await context.request.formData();
+      const file = form.get("file");
+      if (!file || typeof file === "string") throw new HttpError(400, "未选择文件");
+      if (file.size > MAX_SIZE) throw new HttpError(413, "图片不能超过 5MB");
+      const rawExt = String(file.name || "").split(".").pop()?.toLowerCase() || "png";
+      const ext = EXT_TYPES[rawExt] ? rawExt : null;
+      if (!ext) throw new HttpError(400, "仅支持 png、jpg、jpeg、webp、gif、ico 图片");
+      const category = CATEGORIES.has(form.get("category")) ? form.get("category") : "avatars";
+      const key = `uploads/${category}/${crypto.randomUUID()}.${ext}`;
+      const buffer = await file.arrayBuffer();
+      const store = getBlobStore();
+      await store.set(key, buffer);
+      const publicUrl = `/api/file?key=${encodeURIComponent(key)}`;
+      return {
+        success: true,
+        key,
+        url: publicUrl,
+        publicUrl,
+        filename: file.name,
+        size: buffer.byteLength
+      };
     }
-
-    // Sanitize extension
-    const ext = filename.split(".").pop()?.toLowerCase() || "png";
-    const allowedExts = ["png", "jpg", "jpeg", "svg", "webp", "gif", "ico"];
-    const finalExt = allowedExts.includes(ext) ? ext : "png";
-
-    const uniqueId = `${Date.now()}-${Math.random().toString(36).substring(2, 8)}`;
-    const key = `uploads/${category}/${uniqueId}.${finalExt}`;
-
-    await store.set(key, buffer);
-
-    const publicUrl = `/api/file?key=${encodeURIComponent(key)}`;
-
-    return Response.json({
-      success: true,
-      key,
-      url: publicUrl,
-      filename
-    });
-  } catch (err) {
-    return Response.json({ error: "Upload failed: " + err.message }, { status: 500 });
-  }
-}
+  },
+  { auth: requireAdmin }
+);

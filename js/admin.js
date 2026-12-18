@@ -10,214 +10,26 @@ let currentHealthMap = {};
 let activeTab = "links";
 let searchLinksQuery = "";
 let searchUnionsQuery = "";
+let searchLinksTimer = null;
+let searchUnionsTimer = null;
 
 // Turnstile state for admin login
 let adminTurnstileWidgetId = null;
 let adminTurnstileToken = "";
 let adminTurnstileSiteKey = "1x00000000000000000000AA";
 let adminTurnstileEnabled = false;
+let adminRegistrationEnabled = false;
+let adminRegisterMode = false;
+let adminTwoFactorToken = "";
+let currentAccount = null;
 
-// URL and Asset Helpers
-function formatAssetUrl(str) {
-  if (!str) return "";
-  const s = String(str).trim();
-  if (s.startsWith("http://") || s.startsWith("https://") || s.startsWith("/api/file") || s.startsWith("data:")) {
-    return s;
-  }
-  return `/api/file?key=${encodeURIComponent(s)}`;
-}
-
-function extractDomain(inputUrl) {
-  if (!inputUrl) return "";
-  try {
-    const clean = inputUrl.trim();
-    const target = clean.includes("://") ? clean : "https://" + clean;
-    return new URL(target).hostname;
-  } catch {
-    return inputUrl.replace(/^(?:https?:\/\/)?(?:www\.)?/i, "").split("/")[0].split(":")[0].trim();
-  }
-}
+const { escapeHtml, formatAssetUrl, extractDomain, initTheme, loadScriptOnce } = window.LinksShared;
 
 // Theme toggle
-function initTheme() {
-  const savedTheme = localStorage.getItem("links_theme");
-  const prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
-  const theme = savedTheme || (prefersDark ? "dark" : "light");
-  document.documentElement.setAttribute("data-theme", theme);
-  updateThemeIcons(theme);
-}
-
 function toggleTheme() {
-  const current = document.documentElement.getAttribute("data-theme") || "dark";
-  const target = current === "dark" ? "light" : "dark";
-  document.documentElement.setAttribute("data-theme", target);
-  localStorage.setItem("links_theme", target);
-  updateThemeIcons(target);
-  renderUnionsTable(); // Re-render to display the matching theme icon
-}
-
-function updateThemeIcons(theme) {
-  document.querySelectorAll(".theme-toggle-icon").forEach(iconEl => {
-    if (theme === "dark") {
-      iconEl.innerHTML = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>`;
-    } else {
-      iconEl.innerHTML = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg>`;
-    }
-  });
-}
-
-// Standard MD5 function for Gravatar calculation in browser
-function md5(string) {
-  function rotateLeft(lValue, iShiftBits) {
-    return (lValue << iShiftBits) | (lValue >>> (32 - iShiftBits));
-  }
-  function addUnsigned(lX, lY) {
-    const lX4 = lX & 0x40000000;
-    const lY4 = lY & 0x40000000;
-    const lX8 = lX & 0x80000000;
-    const lY8 = lY & 0x80000000;
-    const lResult = (lX & 0x3fffffff) + (lY & 0x3fffffff);
-    if (lX4 & lY4) return lResult ^ 0x80000000 ^ lX8 ^ lY8;
-    if (lX4 | lY4) {
-      if (lResult & 0x40000000) return lResult ^ 0xc0000000 ^ lX8 ^ lY8;
-      return lResult ^ 0x40000000 ^ lX8 ^ lY8;
-    }
-    return lResult ^ lX8 ^ lY8;
-  }
-  function F(x, y, z) { return (x & y) | (~x & z); }
-  function G(x, y, z) { return (x & z) | (y & ~z); }
-  function H(x, y, z) { return x ^ y ^ z; }
-  function I(x, y, z) { return y ^ (x | ~z); }
-  function FF(a, b, c, d, x, s, ac) {
-    a = addUnsigned(a, addUnsigned(addUnsigned(F(b, c, d), x), ac));
-    return addUnsigned(rotateLeft(a, s), b);
-  }
-  function GG(a, b, c, d, x, s, ac) {
-    a = addUnsigned(a, addUnsigned(addUnsigned(G(b, c, d), x), ac));
-    return addUnsigned(rotateLeft(a, s), b);
-  }
-  function HH(a, b, c, d, x, s, ac) {
-    a = addUnsigned(a, addUnsigned(addUnsigned(H(b, c, d), x), ac));
-    return addUnsigned(rotateLeft(a, s), b);
-  }
-  function II(a, b, c, d, x, s, ac) {
-    a = addUnsigned(a, addUnsigned(addUnsigned(I(b, c, d), x), ac));
-    return addUnsigned(rotateLeft(a, s), b);
-  }
-  function convertToWordArray(string) {
-    let lWordCount;
-    const lMessageLength = string.length;
-    const lNumberOfWords_temp1 = lMessageLength + 8;
-    const lNumberOfWords_temp2 = (lNumberOfWords_temp1 - (lNumberOfWords_temp1 % 64)) / 64;
-    const lNumberOfWords = (lNumberOfWords_temp2 + 1) * 16;
-    const lWordArray = new Array(lNumberOfWords - 1);
-    let lBytePosition = 0;
-    let lByteCount = 0;
-    while (lByteCount < lMessageLength) {
-      lWordCount = (lByteCount - (lByteCount % 4)) / 4;
-      lBytePosition = (lByteCount % 4) * 8;
-      lWordArray[lWordCount] = lWordArray[lWordCount] | (string.charCodeAt(lByteCount) << lBytePosition);
-      lByteCount++;
-    }
-    lWordCount = (lByteCount - (lByteCount % 4)) / 4;
-    lBytePosition = (lByteCount % 4) * 8;
-    lWordArray[lWordCount] = lWordArray[lWordCount] | (0x80 << lBytePosition);
-    lWordArray[lNumberOfWords - 2] = lMessageLength << 3;
-    lWordArray[lNumberOfWords - 1] = lMessageLength >>> 29;
-    return lWordArray;
-  }
-  function wordToHex(lValue) {
-    let wordToHexValue = "", wordToHexValue_temp = "", lByte, lCount;
-    for (lCount = 0; lCount <= 3; lCount++) {
-      lByte = (lValue >>> (lCount * 8)) & 255;
-      wordToHexValue_temp = "0" + lByte.toString(16);
-      wordToHexValue = wordToHexValue + wordToHexValue_temp.substr(wordToHexValue_temp.length - 2, 2);
-    }
-    return wordToHexValue;
-  }
-  const x = convertToWordArray(string);
-  let a = 0x67452301, b = 0xefcdab89, c = 0x98badcfe, d = 0x10325476;
-  const S11 = 7, S12 = 12, S13 = 17, S14 = 22;
-  const S21 = 5, S22 = 9, S23 = 14, S24 = 20;
-  const S31 = 4, S32 = 11, S33 = 16, S34 = 23;
-  const S41 = 6, S42 = 10, S43 = 15, S44 = 21;
-
-  for (let k = 0; k < x.length; k += 16) {
-    const AA = a, BB = b, CC = c, DD = d;
-    a = FF(a, b, c, d, x[k + 0], S11, 0xd76aa478);
-    d = FF(d, a, b, c, x[k + 1], S12, 0xe8c7b756);
-    c = FF(c, d, a, b, x[k + 2], S13, 0x242070db);
-    b = FF(b, c, d, a, x[k + 3], S14, 0xc1bdceee);
-    a = FF(a, b, c, d, x[k + 4], S11, 0xf57c0faf);
-    d = FF(d, a, b, c, x[k + 5], S12, 0x4787c62a);
-    c = FF(c, d, a, b, x[k + 6], S13, 0xa8304613);
-    b = FF(b, c, d, a, x[k + 7], S14, 0xfd469501);
-    a = FF(a, b, c, d, x[k + 8], S11, 0x698098d8);
-    d = FF(d, a, b, c, x[k + 9], S12, 0x8b44f7af);
-    c = FF(c, d, a, b, x[k + 10], S13, 0xffff5bb1);
-    b = FF(b, c, d, a, x[k + 11], S14, 0x895cd7be);
-    a = FF(a, b, c, d, x[k + 12], S11, 0x6b901122);
-    d = FF(d, a, b, c, x[k + 13], S12, 0xfd987193);
-    c = FF(c, d, a, b, x[k + 14], S13, 0xa679438e);
-    b = FF(b, c, d, a, x[k + 15], S14, 0x49b40821);
-
-    a = GG(a, b, c, d, x[k + 1], S21, 0xf61e2562);
-    d = GG(d, a, b, c, x[k + 6], S22, 0xc040b340);
-    c = GG(c, d, a, b, x[k + 11], S23, 0x265e5a51);
-    b = GG(b, c, d, a, x[k + 0], S24, 0xe9b6c7aa);
-    a = GG(a, b, c, d, x[k + 5], S21, 0xd62f105d);
-    d = GG(d, a, b, c, x[k + 10], S22, 0x2441453);
-    c = GG(c, d, a, b, x[k + 15], S23, 0xd8a1e681);
-    b = GG(b, c, d, a, x[k + 4], S24, 0xe7d3fbc8);
-    a = GG(a, b, c, d, x[k + 9], S21, 0x21e1cde6);
-    d = GG(d, a, b, c, x[k + 14], S22, 0xc33707d6);
-    c = GG(c, d, a, b, x[k + 3], S23, 0xf4d50d87);
-    b = GG(b, c, d, a, x[k + 8], S24, 0x455a14ed);
-    a = GG(a, b, c, d, x[k + 13], S21, 0xa9e3e905);
-    d = GG(d, a, b, c, x[k + 2], S22, 0xfcefa3f8);
-    c = GG(c, d, a, b, x[k + 7], S23, 0x676f02d9);
-    b = GG(b, c, d, a, x[k + 12], S24, 0x8d2a4c8a);
-
-    a = HH(a, b, c, d, x[k + 5], S31, 0xfffa3942);
-    d = HH(d, a, b, c, x[k + 8], S32, 0x8771f681);
-    c = HH(c, d, a, b, x[k + 11], S33, 0x6d9d6122);
-    b = HH(b, c, d, a, x[k + 14], S34, 0xfde5380c);
-    a = HH(a, b, c, d, x[k + 1], S31, 0xa4beea44);
-    d = HH(d, a, b, c, x[k + 4], S32, 0x4bdecfa9);
-    c = HH(c, d, a, b, x[k + 7], S33, 0xf6bb4b60);
-    b = HH(b, c, d, a, x[k + 10], S34, 0xbebfbc70);
-    a = HH(a, b, c, d, x[k + 13], S31, 0x289b7ec6);
-    d = HH(d, a, b, c, x[k + 0], S32, 0xeaa127fa);
-    c = HH(c, d, a, b, x[k + 3], S33, 0xd4ef3085);
-    b = HH(b, c, d, a, x[k + 6], S34, 0x4881d05);
-    a = HH(a, b, c, d, x[k + 9], S31, 0xd9d4d039);
-    d = HH(d, a, b, c, x[k + 12], S32, 0xe6db99e5);
-    c = HH(c, d, a, b, x[k + 15], S33, 0x1fa27cf8);
-    b = HH(b, c, d, a, x[k + 2], S34, 0xc4ac5665);
-
-    a = II(a, b, c, d, x[k + 0], S41, 0xf4292244);
-    d = II(d, a, b, c, x[k + 7], S42, 0x432aff97);
-    c = II(c, d, a, b, x[k + 14], S43, 0xab9423a7);
-    b = II(b, c, d, a, x[k + 5], S44, 0xfc93a039);
-    a = II(a, b, c, d, x[k + 12], S41, 0x655b59c3);
-    d = II(d, a, b, c, x[k + 3], S42, 0x8f0ccc92);
-    c = II(c, d, a, b, x[k + 10], S43, 0xffeff47d);
-    b = II(b, c, d, a, x[k + 1], S44, 0x85845dd1);
-    a = II(a, b, c, d, x[k + 8], S41, 0x6fa87e4f);
-    d = II(d, a, b, c, x[k + 15], S42, 0xfe2ce6e0);
-    c = II(c, d, a, b, x[k + 6], S43, 0xa3014314);
-    b = II(b, c, d, a, x[k + 13], S44, 0x4e0811a1);
-    a = II(a, b, c, d, x[k + 4], S41, 0xf7537e82);
-    d = II(d, a, b, c, x[k + 11], S42, 0xbd3af235);
-    c = II(c, d, a, b, x[k + 2], S43, 0x2ad7d2bb);
-    b = II(b, c, d, a, x[k + 9], S44, 0xeb86d391);
-
-    a = addUnsigned(a, AA);
-    b = addUnsigned(b, BB);
-    c = addUnsigned(c, CC);
-    d = addUnsigned(d, DD);
-  }
-  return (wordToHex(a) + wordToHex(b) + wordToHex(c) + wordToHex(d)).toLowerCase();
+  const target = window.LinksShared.toggleTheme();
+  renderUnionsTable();
+  return target;
 }
 
 // Toast helper
@@ -328,7 +140,6 @@ async function checkAuth() {
     showAuthScreen();
     return;
   }
-
   try {
     const res = await fetch("/api/admin/auth", {
       method: "POST",
@@ -338,10 +149,9 @@ async function checkAuth() {
       },
       body: JSON.stringify({ action: "verify" })
     });
-
     if (res.ok) {
-      showDashboard();
-      loadAllData();
+      const data = await res.json();
+      showDashboard(data.account);
     } else {
       logout();
     }
@@ -350,51 +160,66 @@ async function checkAuth() {
   }
 }
 
+function setAdminLoginMode(isRegister) {
+  adminRegisterMode = isRegister;
+  adminTwoFactorToken = "";
+  const twoFa = document.getElementById("admin-2fa-wrapper");
+  if (twoFa) twoFa.style.display = "none";
+  const btn = document.getElementById("admin-login-btn");
+  if (btn) btn.textContent = isRegister ? "注 册" : "登 录";
+  const pwd = document.getElementById("admin-password");
+  if (pwd) {
+    pwd.placeholder = isRegister ? "至少 6 位密码" : "输入密码";
+    pwd.autocomplete = isRegister ? "new-password" : "current-password";
+  }
+  const passkeyBtn = document.getElementById("admin-passkey-btn");
+  if (passkeyBtn) passkeyBtn.style.display = isRegister ? "none" : "block";
+  const toggleBtn = document.getElementById("admin-register-toggle");
+  if (toggleBtn) toggleBtn.textContent = isRegister ? "返回登录" : "注册账号";
+  const errorEl = document.getElementById("admin-login-error");
+  if (errorEl) errorEl.style.display = "none";
+}
+
 async function checkAdminTurnstile() {
   try {
     const res = await fetch("/api/admin/auth");
     if (res.ok) {
       const data = await res.json();
       adminTurnstileEnabled = Boolean(data.turnstileEnabled);
-      if (data.turnstileSiteKey) {
-        adminTurnstileSiteKey = data.turnstileSiteKey;
-      }
+      adminRegistrationEnabled = Boolean(data.registrationEnabled);
+      if (data.turnstileSiteKey) adminTurnstileSiteKey = data.turnstileSiteKey;
     }
   } catch {
     adminTurnstileEnabled = false;
+    adminRegistrationEnabled = false;
   }
+
+  const toggleBtn = document.getElementById("admin-register-toggle");
+  if (toggleBtn) toggleBtn.style.display = adminRegistrationEnabled ? "inline-flex" : "none";
+  if (!adminRegistrationEnabled && adminRegisterMode) setAdminLoginMode(false);
 
   const wrapper = document.getElementById("admin-turnstile-wrapper");
   if (!wrapper) return;
-
   if (!adminTurnstileEnabled) {
     wrapper.style.display = "none";
     return;
   }
-
   wrapper.style.display = "flex";
-  const poll = setInterval(() => {
-    if (window.turnstile && typeof window.turnstile.render === "function") {
-      clearInterval(poll);
-      if (adminTurnstileWidgetId === null) {
-        try {
-          const currentTheme = document.documentElement.getAttribute("data-theme") || "dark";
-          adminTurnstileWidgetId = window.turnstile.render("#admin-turnstile-container", {
-            sitekey: adminTurnstileSiteKey,
-            theme: currentTheme === "dark" ? "dark" : "light",
-            callback: function (t) {
-              adminTurnstileToken = t;
-              const input = document.getElementById("admin-cf-turnstile-token");
-              if (input) input.value = t;
-            }
-          });
-        } catch (e) {
-          console.error(e);
+  loadScriptOnce("https://challenges.cloudflare.com/turnstile/v0/api.js", "cf-turnstile-script")
+    .then(() => {
+      if (adminTurnstileWidgetId !== null || !window.turnstile) return;
+      const currentTheme = document.documentElement.getAttribute("data-theme") || "dark";
+      adminTurnstileWidgetId = window.turnstile.render("#admin-turnstile-container", {
+        sitekey: adminTurnstileSiteKey,
+        theme: currentTheme === "dark" ? "dark" : "light",
+        callback: (t) => {
+          adminTurnstileToken = t;
+          const input = document.getElementById("admin-cf-turnstile-token");
+          if (input) input.value = t;
         }
-      }
-    }
-  }, 100);
-  setTimeout(() => clearInterval(poll), 10000);
+      });
+    })
+    .catch(() => console.error("Turnstile 加载失败"));
 }
 
 function showAuthScreen() {
@@ -407,13 +232,31 @@ function showAuthScreen() {
   checkAdminTurnstile();
 }
 
-function showDashboard() {
+function applyRoleUI(account) {
+  currentAccount = account;
+  const isAdmin = account?.role === "admin";
+  document.querySelectorAll(".nav-tab").forEach((btn) => {
+    if (btn.dataset.tab === "account") {
+      btn.style.display = "";
+    } else {
+      btn.style.display = isAdmin ? "" : "none";
+    }
+  });
+  const usersCard = document.getElementById("users-card");
+  if (usersCard) usersCard.style.display = isAdmin ? "block" : "none";
+  if (!isAdmin) switchTab("account");
+}
+
+function showDashboard(account) {
   const dash = document.getElementById("admin-dashboard");
   if (dash) dash.style.display = "block";
   const auth = document.getElementById("auth-screen");
   if (auth) auth.style.display = "none";
   const authTheme = document.getElementById("auth-theme-toggle");
   if (authTheme) authTheme.style.display = "none";
+  if (account) applyRoleUI(account);
+  if (currentAccount?.role === "admin") loadAllData();
+  loadAccountData();
 }
 
 function logout() {
@@ -425,67 +268,129 @@ function logout() {
 // Login Submit
 async function handleLogin(e) {
   e.preventDefault();
+  const usernameInput = document.getElementById("admin-username");
   const passwordInput = document.getElementById("admin-password");
+  const username = usernameInput ? usernameInput.value.trim() : "";
   const password = passwordInput ? passwordInput.value : "";
   const errorEl = document.getElementById("admin-login-error");
-  if (errorEl) errorEl.style.display = "none";
-
-  if (adminTurnstileEnabled && !adminTurnstileToken) {
+  const showLoginError = (msg) => {
     if (errorEl) {
-      errorEl.textContent = "请先完成 Cloudflare Turnstile 人机验证";
+      errorEl.textContent = msg;
       errorEl.style.display = "block";
     }
-    return;
+    showToast(msg, "error");
+  };
+  if (errorEl) errorEl.style.display = "none";
+
+  let payload;
+  if (adminTwoFactorToken) {
+    const codeInput = document.getElementById("admin-totp-code");
+    const code = codeInput ? codeInput.value.trim() : "";
+    if (!code) return showLoginError("请输入两步验证码");
+    payload = { action: "login-2fa", twoFactorToken: adminTwoFactorToken, totpCode: code };
+  } else {
+    if (!username) return showLoginError("请输入账号名");
+    if (!password) return showLoginError("请输入密码");
+    if (adminTurnstileEnabled && !adminTurnstileToken) {
+      return showLoginError("请先完成 Cloudflare Turnstile 人机验证");
+    }
+    payload = adminRegisterMode
+      ? { action: "register", username, password }
+      : { action: "login", username, password };
+    if (adminTurnstileEnabled && adminTurnstileToken) payload.turnstileToken = adminTurnstileToken;
   }
 
   const submitBtn = document.getElementById("admin-login-btn");
+  const originalLabel = adminRegisterMode ? "注 册" : "登 录";
   if (submitBtn) {
     submitBtn.disabled = true;
     submitBtn.textContent = "正在验证...";
   }
-
   try {
-    const payload = {
-      action: "login",
-      password
-    };
-    if (adminTurnstileEnabled && adminTurnstileToken) {
-      payload.turnstileToken = adminTurnstileToken;
-    }
-
     const res = await fetch("/api/admin/auth", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload)
     });
     const data = await res.json();
-
+    if (res.ok && data.requires2FA) {
+      adminTwoFactorToken = data.twoFactorToken;
+      const wrapper = document.getElementById("admin-2fa-wrapper");
+      if (wrapper) wrapper.style.display = "block";
+      if (submitBtn) submitBtn.textContent = "验证并登录";
+      const codeInput = document.getElementById("admin-totp-code");
+      if (codeInput) {
+        codeInput.value = "";
+        codeInput.focus();
+      }
+      return;
+    }
     if (res.ok && data.token) {
       adminToken = data.token;
       localStorage.setItem("admin_token", adminToken);
       showToast("登录成功");
       if (passwordInput) passwordInput.value = "";
-      showDashboard();
-      loadAllData();
+      showDashboard(data.account);
     } else {
-      const errMsg = data.error || "登录失败，密码错误";
-      if (errorEl) {
-        errorEl.textContent = errMsg;
-        errorEl.style.display = "block";
-      }
-      showToast(errMsg, "error");
+      showLoginError(data.error || "登录失败");
       if (window.turnstile && adminTurnstileWidgetId !== null) {
         window.turnstile.reset(adminTurnstileWidgetId);
         adminTurnstileToken = "";
       }
     }
   } catch (err) {
-    showToast("请求异常：" + err.message, "error");
+    showLoginError("请求异常：" + err.message);
   } finally {
     if (submitBtn) {
       submitBtn.disabled = false;
-      submitBtn.textContent = "登 录";
+      submitBtn.textContent = adminTwoFactorToken ? "验证并登录" : originalLabel;
     }
+  }
+}
+
+async function handleAdminPasskeyLogin() {
+  const errorEl = document.getElementById("admin-login-error");
+  if (errorEl) errorEl.style.display = "none";
+  if (!window.SimpleWebAuthnBrowser) {
+    showToast("当前浏览器不支持 Passkey", "error");
+    return;
+  }
+  const btn = document.getElementById("admin-passkey-btn");
+  if (btn) btn.disabled = true;
+  try {
+    const optRes = await fetch("/api/admin/auth", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "passkey-login-options" })
+    });
+    const optData = await optRes.json();
+    if (!optRes.ok) throw new Error(optData.error || "无法开始 Passkey 登录");
+    const response = await window.SimpleWebAuthnBrowser.startAuthentication({
+      optionsJSON: optData.options
+    });
+    const verifyRes = await fetch("/api/admin/auth", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "passkey-login-verify",
+        challengeToken: optData.challengeToken,
+        response
+      })
+    });
+    const data = await verifyRes.json();
+    if (!verifyRes.ok || !data.token) throw new Error(data.error || "Passkey 登录失败");
+    adminToken = data.token;
+    localStorage.setItem("admin_token", adminToken);
+    showToast("登录成功");
+    showDashboard(data.account);
+  } catch (err) {
+    if (errorEl) {
+      errorEl.textContent = err.message || "Passkey 登录失败";
+      errorEl.style.display = "block";
+    }
+    showToast(err.message || "Passkey 登录失败", "error");
+  } finally {
+    if (btn) btn.disabled = false;
   }
 }
 
@@ -524,7 +429,8 @@ function clearClientPublicCache() {
 // Links Management
 async function loadLinks() {
   try {
-    const res = await apiFetch("/api/admin/links");
+    const q = searchLinksQuery.trim();
+    const res = await apiFetch(`/api/admin/links${q ? `?q=${encodeURIComponent(q)}` : ""}`);
     const data = await res.json();
     currentLinks = data.links || [];
     renderLinksTable();
@@ -533,29 +439,26 @@ async function loadLinks() {
   }
 }
 
+function getAdminAvatarUrl(link) {
+  const raw = String(link.avatar || link.avatarUrl || "").trim();
+  const type = link.avatarType || "gravatar";
+  if (type === "blob") return formatAssetUrl(raw);
+  if (type === "url") return formatAssetUrl(raw);
+  const mirror = (currentSettings && currentSettings.gravatarMirror) || "weavatar.com";
+  const resolved = resolveAvatarIdentifier(raw, mirror);
+  if (resolved.url) return formatAssetUrl(resolved.url);
+  if (link.favicon) return formatAssetUrl(link.favicon);
+  return "";
+}
+
 function renderLinksTable() {
   const tbody = document.getElementById("links-table-body");
   if (!tbody) return;
 
-  if (currentLinks.length === 0) {
-    tbody.innerHTML = `<tr><td colspan="7" style="text-align: center; color: var(--text-muted); padding: 3rem;">暂无友情链接，点击右上角添加。</td></tr>`;
-    return;
-  }
-
-  let list = currentLinks.slice();
-  const q = searchLinksQuery.trim().toLowerCase();
-  if (q) {
-    list = list.filter(link => {
-      const title = (link.title || "").toLowerCase();
-      const author = (link.author || "").toLowerCase();
-      const url = (link.url || "").toLowerCase();
-      const desc = (link.description || "").toLowerCase();
-      return title.includes(q) || author.includes(q) || url.includes(q) || desc.includes(q);
-    });
-  }
-
+  const list = currentLinks.slice();
   if (list.length === 0) {
-    tbody.innerHTML = `<tr><td colspan="7" style="text-align: center; color: var(--text-muted); padding: 3rem;">未找到与 “${escapeHtml(q)}” 相关的友情链接</td></tr>`;
+    const q = searchLinksQuery.trim();
+    tbody.innerHTML = `<tr><td colspan="7" style="text-align: center; color: var(--text-muted); padding: 3rem;">${q ? `未找到与 “${escapeHtml(q)}” 相关的友情链接` : "暂无友情链接，点击右上角添加。"}</td></tr>`;
     return;
   }
 
@@ -568,15 +471,7 @@ function renderLinksTable() {
   });
 
   tbody.innerHTML = list.map(link => {
-    let avatar = "";
-    if (link.avatarUrl) {
-      avatar = formatAssetUrl(link.avatarUrl);
-    } else if (link.avatar) {
-      const resolved = resolveAvatarIdentifier(link.avatar);
-      avatar = resolved.url ? formatAssetUrl(resolved.url) : formatAssetUrl(link.avatar);
-    } else if (link.favicon) {
-      avatar = formatAssetUrl(link.favicon);
-    }
+    const avatar = getAdminAvatarUrl(link);
     const favicon = formatAssetUrl(link.favicon || "");
     const isHidden = link.status === "hidden";
 
@@ -708,7 +603,8 @@ async function checkAllLinksHealth() {
 // Blog Unions Management
 async function loadUnions() {
   try {
-    const res = await apiFetch("/api/admin/unions");
+    const q = searchUnionsQuery.trim();
+    const res = await apiFetch(`/api/admin/unions${q ? `?q=${encodeURIComponent(q)}` : ""}`);
     const data = await res.json();
     currentUnions = data.unions || [];
     renderUnionsTable();
@@ -721,25 +617,10 @@ function renderUnionsTable() {
   const tbody = document.getElementById("unions-table-body");
   if (!tbody) return;
 
-  if (currentUnions.length === 0) {
-    tbody.innerHTML = `<tr><td colspan="7" style="text-align: center; color: var(--text-muted); padding: 3rem;">暂无博客联盟，点击右上角添加。</td></tr>`;
-    return;
-  }
-
-  let list = currentUnions.slice();
-  const q = searchUnionsQuery.trim().toLowerCase();
-  if (q) {
-    list = list.filter(union => {
-      const name = (union.name || "").toLowerCase();
-      const url = (union.url || "").toLowerCase();
-      const officialUrl = (union.officialUrl || "").toLowerCase();
-      const desc = (union.description || "").toLowerCase();
-      return name.includes(q) || url.includes(q) || officialUrl.includes(q) || desc.includes(q);
-    });
-  }
-
+  const list = currentUnions.slice();
   if (list.length === 0) {
-    tbody.innerHTML = `<tr><td colspan="7" style="text-align: center; color: var(--text-muted); padding: 3rem;">未找到与 “${escapeHtml(q)}” 相关的博客联盟</td></tr>`;
+    const q = searchUnionsQuery.trim();
+    tbody.innerHTML = `<tr><td colspan="7" style="text-align: center; color: var(--text-muted); padding: 3rem;">${q ? `未找到与 “${escapeHtml(q)}” 相关的博客联盟` : "暂无博客联盟，点击右上角添加。"}</td></tr>`;
     return;
   }
 
@@ -854,6 +735,7 @@ async function loadSettings() {
     const turnstileEnabledEl = document.getElementById("setting-turnstile-enabled");
     const turnstileSiteKeyEl = document.getElementById("setting-turnstile-sitekey");
     const turnstileSecretKeyEl = document.getElementById("setting-turnstile-secretkey");
+    const registrationEnabledEl = document.getElementById("setting-registration-enabled");
 
     const faviconEl = document.getElementById("setting-favicon");
     const faviconPreview = document.getElementById("setting-favicon-preview");
@@ -876,16 +758,17 @@ async function loadSettings() {
     }
 
     if (mirrorEl) {
-      const rawM = (currentSettings.gravatarMirror || "gravatar.bluecdn.com").trim()
+      const rawM = (currentSettings.gravatarMirror || "weavatar.com").trim()
         .replace(/^https?:\/\//i, "")
         .replace(/\/avatar\/?$/i, "")
         .replace(/\/+$/, "");
-      mirrorEl.value = rawM || "gravatar.bluecdn.com";
+      mirrorEl.value = rawM || "weavatar.com";
     }
     if (shuffleEnabledEl) {
       shuffleEnabledEl.checked = currentSettings.shuffleEnabled !== undefined ? Boolean(currentSettings.shuffleEnabled) : true;
     }
     if (turnstileEnabledEl) turnstileEnabledEl.checked = Boolean(currentSettings.turnstileEnabled);
+    if (registrationEnabledEl) registrationEnabledEl.checked = Boolean(currentSettings.registrationEnabled);
     if (turnstileSiteKeyEl) turnstileSiteKeyEl.value = currentSettings.turnstileSiteKey || "";
     if (turnstileSecretKeyEl) {
       turnstileSecretKeyEl.value = "";
@@ -898,35 +781,77 @@ async function loadSettings() {
   }
 }
 
-async function uploadFaviconToBlob(file) {
-  if (!file) return;
-  const formData = new FormData();
-  formData.append("file", file);
-  formData.append("category", "favicon");
+function fileContentType(file) {
+  if (file.type) return file.type;
+  const ext = (file.name.split(".").pop() || "").toLowerCase();
+  return { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", gif: "image/gif", ico: "image/x-icon" }[ext] || "image/png";
+}
 
+async function uploadFileToBlob(file, category) {
+  if (!file) throw new Error("未选择文件");
+  const contentType = fileContentType(file);
   try {
+    const res = await apiFetch("/api/upload-url", {
+      method: "POST",
+      body: JSON.stringify({ filename: file.name, contentType, category })
+    });
+    const data = await readApiResponse(res, "获取上传地址失败");
+    const put = await fetch(data.url, { method: "PUT", headers: { "Content-Type": contentType }, body: file });
+    if (!put.ok) throw new Error(`直传 Blob 失败（HTTP ${put.status}）`);
+    return data;
+  } catch (directError) {
+    // 预签名直传失败时回退到服务端上传，避免跨域/网络环境导致上传不可用
+    const formData = new FormData();
+    formData.append("file", file);
+    formData.append("category", category);
     const res = await fetch("/api/upload", {
       method: "POST",
       headers: { "Authorization": `Bearer ${adminToken}` },
       body: formData
     });
-    const data = await res.json();
-    if (res.ok && data.success) {
-      showToast("Favicon 成功上传！");
-      const faviconUrl = data.url || (data.key?.startsWith("/api/file") ? data.key : `/api/file?key=${encodeURIComponent(data.key)}`);
-      const faviconInput = document.getElementById("setting-favicon");
-      if (faviconInput) faviconInput.value = faviconUrl;
-      const preview = document.getElementById("setting-favicon-preview");
-      const previewBox = document.getElementById("favicon-preview-box");
-      if (preview) preview.src = faviconUrl;
-      if (previewBox) previewBox.style.display = "flex";
-      const adminFav = document.getElementById("admin-favicon-link");
-      if (adminFav) adminFav.href = faviconUrl;
-    } else {
-      showToast(data.error || "上传失败", "error");
+    try {
+      return await readApiResponse(res, "上传失败");
+    } catch (fallbackError) {
+      throw new Error(`${fallbackError.message}（直传错误：${directError.message}）`);
     }
+  }
+}
+
+function readFileJson(file) {
+  return new Promise((resolve, reject) => {
+    if (file.size > 5 * 1024 * 1024) {
+      reject(new Error("JSON 文件不能超过 5MB，请拆分后分项导入"));
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const text = String(reader.result || "").replace(/^\uFEFF/, "");
+        resolve(JSON.parse(text));
+      } catch (err) {
+        reject(new Error("JSON 文件解析失败：" + err.message));
+      }
+    };
+    reader.onerror = () => reject(new Error("读取文件失败"));
+    reader.readAsText(file);
+  });
+}
+
+async function uploadFaviconToBlob(file) {
+  if (!file) return;
+  try {
+    const data = await uploadFileToBlob(file, "favicons");
+    showToast("Favicon 成功上传！");
+    const url = data.publicUrl || data.key;
+    document.getElementById("setting-favicon").value = url;
+    const preview = document.getElementById("setting-favicon-preview");
+    const previewBox = document.getElementById("favicon-preview-box");
+    if (preview) preview.src = url;
+    if (previewBox) previewBox.style.display = "flex";
+    const adminFav = document.getElementById("admin-favicon-link");
+    if (adminFav) adminFav.href = url;
   } catch (err) {
-    showToast("上传异常：" + err.message, "error");
+    showToast(err.message || "上传失败", "error");
   }
 }
 
@@ -939,13 +864,14 @@ async function saveSettingsForm(e) {
     .replace(/^https?:\/\//i, "")
     .replace(/\/avatar\/?$/i, "")
     .replace(/\/+$/, "");
-  if (!gravatarMirror) gravatarMirror = "gravatar.bluecdn.com";
+  if (!gravatarMirror) gravatarMirror = "weavatar.com";
   const shuffleEnabled = document.getElementById("setting-shuffle-enabled") ? document.getElementById("setting-shuffle-enabled").checked : true;
   const turnstileEnabled = document.getElementById("setting-turnstile-enabled") ? document.getElementById("setting-turnstile-enabled").checked : false;
   const turnstileSiteKey = document.getElementById("setting-turnstile-sitekey").value.trim();
   const turnstileSecretKey = document.getElementById("setting-turnstile-secretkey").value.trim();
+  const registrationEnabled = document.getElementById("setting-registration-enabled") ? document.getElementById("setting-registration-enabled").checked : false;
 
-  const payload = { siteTitle, siteDescription, favicon, gravatarMirror, shuffleEnabled, turnstileEnabled };
+  const payload = { siteTitle, siteDescription, favicon, gravatarMirror, shuffleEnabled, turnstileEnabled, registrationEnabled };
   if (turnstileSiteKey) payload.turnstileSiteKey = turnstileSiteKey;
   if (turnstileSecretKey) payload.turnstileSecretKey = turnstileSecretKey;
 
@@ -994,7 +920,7 @@ async function handleChangePassword(e) {
 // Backup & Export/Import
 async function exportData(type = "all") {
   try {
-    const res = await apiFetch("/api/admin/sync-kv", {
+    const res = await apiFetch("/api/admin/backup", {
       method: "POST",
       body: JSON.stringify({ action: "export", type })
     });
@@ -1138,7 +1064,7 @@ function downloadJsonTemplate(type = "full") {
         "title": "我的友情链接",
         "description": "记录常来常往的朋友们",
         "favicon": "https://example.com/favicon.ico",
-        "gravatarMirror": "gravatar.bluecdn.com"
+        "gravatarMirror": "weavatar.com"
       },
       "links": [
         {
@@ -1183,7 +1109,6 @@ function downloadJsonTemplate(type = "full") {
 async function importData(e) {
   const file = e.target.files && e.target.files[0];
   if (!file) return;
-
   const confirmed = await showConfirm({
     title: "导入全量备份",
     message: "导入全量备份将合并并更新现有数据与系统配置，确定继续导入吗？",
@@ -1193,29 +1118,20 @@ async function importData(e) {
     e.target.value = "";
     return;
   }
-
-  const reader = new FileReader();
-  reader.onload = async (evt) => {
-    try {
-      const json = JSON.parse(evt.target.result);
-      const res = await apiFetch("/api/admin/sync-kv", {
-        method: "POST",
-        body: JSON.stringify({ action: "import", data: json })
-      });
-      const data = await res.json();
-      if (res.ok && data.success) {
-        showToast(data.message || "导入成功");
-        loadAllData();
-      } else {
-        showToast(data.error || "导入失败", "error");
-      }
-    } catch (err) {
-      showToast("文件解析失败：" + err.message, "error");
-    } finally {
-      e.target.value = "";
-    }
-  };
-  reader.readAsText(file);
+  try {
+    const json = await readFileJson(file);
+    const res = await apiFetch("/api/admin/backup", {
+      method: "POST",
+      body: JSON.stringify({ action: "import", data: json })
+    });
+    const data = await readApiResponse(res, "全量备份导入失败");
+    showToast(data.message || "导入成功");
+    loadAllData();
+  } catch (err) {
+    showToast(err.message || "导入失败", "error");
+  } finally {
+    e.target.value = "";
+  }
 }
 
 function getSelectedImportMode(name) {
@@ -1226,7 +1142,6 @@ function getSelectedImportMode(name) {
 async function importLinksData(e, mode = "merge") {
   const file = e.target.files && e.target.files[0];
   if (!file) return;
-
   if (mode === "replace") {
     const confirmed = await showConfirm({
       title: "危险操作确认",
@@ -1239,35 +1154,25 @@ async function importLinksData(e, mode = "merge") {
       return;
     }
   }
-
-  const reader = new FileReader();
-  reader.onload = async (evt) => {
-    try {
-      const json = JSON.parse(evt.target.result);
-      const res = await apiFetch("/api/admin/sync-kv", {
-        method: "POST",
-        body: JSON.stringify({ action: "import-links", data: json, mode })
-      });
-      const data = await res.json();
-      if (res.ok && data.success) {
-        showToast(data.message || "友情链接导入成功");
-        await loadLinks();
-      } else {
-        showToast(data.error || "友情链接导入失败", "error");
-      }
-    } catch (err) {
-      showToast("文件解析失败：" + err.message, "error");
-    } finally {
-      e.target.value = "";
-    }
-  };
-  reader.readAsText(file);
+  try {
+    const json = await readFileJson(file);
+    const res = await apiFetch("/api/admin/backup", {
+      method: "POST",
+      body: JSON.stringify({ action: "import-links", data: json, mode })
+    });
+    const data = await readApiResponse(res, "友情链接导入失败");
+    showToast(data.message || "友情链接导入成功");
+    await loadLinks();
+  } catch (err) {
+    showToast(err.message || "友情链接导入失败", "error");
+  } finally {
+    e.target.value = "";
+  }
 }
 
 async function importUnionsData(e, mode = "merge") {
   const file = e.target.files && e.target.files[0];
   if (!file) return;
-
   if (mode === "replace") {
     const confirmed = await showConfirm({
       title: "危险操作确认",
@@ -1280,29 +1185,20 @@ async function importUnionsData(e, mode = "merge") {
       return;
     }
   }
-
-  const reader = new FileReader();
-  reader.onload = async (evt) => {
-    try {
-      const json = JSON.parse(evt.target.result);
-      const res = await apiFetch("/api/admin/sync-kv", {
-        method: "POST",
-        body: JSON.stringify({ action: "import-unions", data: json, mode })
-      });
-      const data = await res.json();
-      if (res.ok && data.success) {
-        showToast(data.message || "博客联盟导入成功");
-        await loadUnions();
-      } else {
-        showToast(data.error || "博客联盟导入失败", "error");
-      }
-    } catch (err) {
-      showToast("文件解析失败：" + err.message, "error");
-    } finally {
-      e.target.value = "";
-    }
-  };
-  reader.readAsText(file);
+  try {
+    const json = await readFileJson(file);
+    const res = await apiFetch("/api/admin/backup", {
+      method: "POST",
+      body: JSON.stringify({ action: "import-unions", data: json, mode })
+    });
+    const data = await readApiResponse(res, "博客联盟导入失败");
+    showToast(data.message || "博客联盟导入成功");
+    await loadUnions();
+  } catch (err) {
+    showToast(err.message || "博客联盟导入失败", "error");
+  } finally {
+    e.target.value = "";
+  }
 }
 
 // Friend Link Protocol Helpers
@@ -1380,27 +1276,13 @@ function updateLinkFaviconPreview() {
 // Upload Friend Link Favicon to Blob
 async function uploadLinkFavicon(file) {
   if (!file) return;
-
-  const formData = new FormData();
-  formData.append("file", file);
-  formData.append("category", "favicons");
-
   try {
-    const res = await fetch("/api/upload", {
-      method: "POST",
-      headers: { "Authorization": `Bearer ${adminToken}` },
-      body: formData
-    });
-    const data = await res.json();
-    if (res.ok && data.success) {
-      showToast("网站图标成功上传到 EdgeOne Blob！");
-      document.getElementById("link-favicon-val").value = data.key;
-      updateLinkFaviconPreview();
-    } else {
-      showToast(data.error || "网站图标上传失败", "error");
-    }
+    const data = await uploadFileToBlob(file, "favicons");
+    showToast("网站图标成功上传到 EdgeOne Blob！");
+    document.getElementById("link-favicon-val").value = data.key;
+    updateLinkFaviconPreview();
   } catch (err) {
-    showToast("上传异常：" + err.message, "error");
+    showToast(err.message || "网站图标上传失败", "error");
   }
 }
 
@@ -1621,9 +1503,9 @@ function openEditLinkModal(id) {
   const emailInput = document.getElementById("link-avatar-email");
   const urlInput = document.getElementById("link-avatar-url-input");
   if (avatarType === "gravatar" && emailInput) {
-    emailInput.value = link.avatar || "";
+    emailInput.value = link.avatar || link.avatarUrl || "";
   } else if (avatarType === "url" && urlInput) {
-    urlInput.value = link.avatar || "";
+    urlInput.value = link.avatar || link.avatarUrl || "";
   }
 
   setAvatarType(avatarType);
@@ -1672,9 +1554,9 @@ function setAvatarType(type) {
 
 // Helper to get normalized Gravatar base URL from system settings domain
 function getGravatarBaseUrl(customDomain) {
-  let domain = (customDomain || (currentSettings && currentSettings.gravatarMirror) || "gravatar.bluecdn.com").trim();
+  let domain = (customDomain || (currentSettings && currentSettings.gravatarMirror) || "weavatar.com").trim();
   domain = domain.replace(/^https?:\/\//i, "").replace(/\/avatar\/?$/i, "").replace(/\/+$/, "");
-  if (!domain) domain = "gravatar.bluecdn.com";
+  if (!domain || domain === "gravatar.bluecdn.com") domain = "weavatar.com";
   return `https://${domain}/avatar/`;
 }
 
@@ -1732,6 +1614,14 @@ function resolveAvatarIdentifier(rawInput, customDomain) {
     };
   }
 
+  // 3.5 Custom image URL or Blob key
+  if (/^(?:https?:|data:)/i.test(val)) {
+    return { type: "url", typeLabel: "图片 URL", id: val, url: val };
+  }
+  if (val.startsWith("/api/file") || val.startsWith("uploads/") || val.startsWith("avatars/") || val.startsWith("favicons/")) {
+    return { type: "blob", typeLabel: "Blob 头像", id: val, url: formatAssetUrl(val) };
+  }
+
   // 4. Email (recommend): lowercase and MD5
   const cleanEmail = val.toLowerCase();
   const hash = md5(cleanEmail);
@@ -1770,7 +1660,7 @@ function updateAvatarPreview() {
       if (hintEl) {
         hintEl.textContent = resolved.type === "qq" 
           ? "已拉取 QQ 640px 高清头像" 
-          : `已调用设置镜像 (${(currentSettings && currentSettings.gravatarMirror) || "gravatar.bluecdn.com"})`;
+          : `已调用设置镜像 (${(currentSettings && currentSettings.gravatarMirror) || "weavatar.com"})`;
       }
     } else {
       previewImg.onerror = null;
@@ -1848,100 +1738,34 @@ async function batchCacheLinksFavicons(btn) {
     showToast("当前暂无友情链接可供缓存", "error");
     return;
   }
-
-  const uncachedList = currentLinks.filter(l => !l.favicon);
-  const isOnlyUncached = uncachedList.length > 0;
-  const promptMsg = isOnlyUncached
-    ? `当前共有 ${currentLinks.length} 条友链，其中 ${uncachedList.length} 条尚未缓存网站图标。\n\n点击「确定」将自动补充抓取这 ${uncachedList.length} 条的 Favicon 并持久化到 EdgeOne Blob（已缓存项保持不变）。`
-    : `当前全部 ${currentLinks.length} 条友链均已设置网站图标。\n\n点击「确定」将对所有友链重新抓取最新 Favicon 并更新覆盖到 EdgeOne Blob。`;
-
-  const confirmedLinks = await showConfirm({
+  const uncached = currentLinks.filter(l => !l.favicon);
+  const targets = uncached.length ? uncached : currentLinks;
+  const confirmed = await showConfirm({
     title: "批量缓存友链图标",
-    message: promptMsg,
+    message: uncached.length
+      ? `将抓取 ${targets.length} 条尚未缓存图标的友链，并保存到 Blob。`
+      : `将重新抓取全部 ${targets.length} 条友链的网站图标并保存到 Blob。`,
     confirmText: "开始缓存"
   });
-  if (!confirmedLinks) return;
+  if (!confirmed) return;
 
+  const allBtns = [document.getElementById("btn-batch-cache-links"), document.getElementById("btn-batch-cache-links-pane")].filter(Boolean);
   const originalText = btn ? btn.textContent : "批量缓存图标";
-  const allBtns = [
-    document.getElementById("btn-batch-cache-links"),
-    document.getElementById("btn-batch-cache-links-pane")
-  ].filter(Boolean);
-
-  allBtns.forEach(b => {
-    b.disabled = true;
-    b.textContent = "准备中...";
-  });
-
-  const targets = isOnlyUncached ? uncachedList : currentLinks;
-  let successCount = 0;
-  let failCount = 0;
-  let processed = 0;
-  const total = targets.length;
-
-  const updateProgress = () => {
-    const text = `缓存中 (${processed}/${total})...`;
-    allBtns.forEach(b => { b.textContent = text; });
-  };
-  updateProgress();
-
-  const concurrency = 3;
-  let cursor = 0;
-
-  async function worker() {
-    while (cursor < targets.length) {
-      const idx = cursor++;
-      const link = targets[idx];
-      if (!link || !link.url) {
-        processed++;
-        updateProgress();
-        continue;
-      }
-
-      try {
-        const res = await apiFetch("/api/favicon", {
-          method: "POST",
-          body: JSON.stringify({ url: link.url })
-        });
-        const data = await res.json();
-        if (res.ok && data.success && data.key) {
-          link.favicon = data.key;
-          successCount++;
-        } else {
-          failCount++;
-        }
-      } catch {
-        failCount++;
-      } finally {
-        processed++;
-        updateProgress();
-      }
-    }
-  }
-
-  const workers = Array.from({ length: Math.min(concurrency, targets.length) }, () => worker());
-  await Promise.all(workers);
-
+  allBtns.forEach(b => { b.disabled = true; b.textContent = "缓存中..."; });
   try {
-    allBtns.forEach(b => { b.textContent = "保存中..."; });
-    const saveRes = await apiFetch("/api/admin/links", {
-      method: "PUT",
-      body: JSON.stringify({ links: currentLinks })
+    const res = await apiFetch("/api/admin/links", {
+      method: "POST",
+      body: JSON.stringify({ action: "cache-favicons", ids: targets.map(item => item.id) })
     });
-    const saveData = await saveRes.json();
-    if (saveRes.ok && saveData.success) {
-      showToast(`批量缓存完成：成功缓存 ${successCount} 个图标${failCount > 0 ? `，失败 ${failCount} 个` : ""}`);
-      renderLinksTable();
-    } else {
-      showToast("图标已抓取，但更新保存失败：" + (saveData.error || "未知错误"), "error");
-    }
+    const data = await res.json();
+    if (!res.ok || !data.success) throw new Error(data.error || "批量缓存失败");
+    clearClientPublicCache();
+    showToast(data.message || `已缓存 ${targets.length} 个图标`);
+    await loadLinks();
   } catch (err) {
-    showToast("保存异常：" + err.message, "error");
+    showToast("批量缓存失败：" + err.message, "error");
   } finally {
-    allBtns.forEach(b => {
-      b.disabled = false;
-      b.textContent = originalText;
-    });
+    allBtns.forEach(b => { b.disabled = false; b.textContent = originalText; });
   }
 }
 
@@ -1951,131 +1775,49 @@ async function batchCacheUnionsFavicons(btn) {
     showToast("当前暂无博客联盟可供缓存", "error");
     return;
   }
-
-  const uncachedList = currentUnions.filter(u => !u.websiteIcon);
-  const isOnlyUncached = uncachedList.length > 0;
-  const promptMsg = isOnlyUncached
-    ? `当前共有 ${currentUnions.length} 个博客联盟，其中 ${uncachedList.length} 个尚未缓存官网图标。\n\n点击「确定」将自动抓取这 ${uncachedList.length} 个联盟官网的 Favicon 并持久化到 EdgeOne Blob。`
-    : `当前全部 ${currentUnions.length} 个博客联盟均已设置官网图标。\n\n点击「确定」将对所有联盟重新抓取最新 Favicon 并更新覆盖到 EdgeOne Blob。`;
-
-  const confirmedUnions = await showConfirm({
+  const uncached = currentUnions.filter(u => !u.websiteIcon);
+  const targets = uncached.length ? uncached : currentUnions;
+  const confirmed = await showConfirm({
     title: "批量缓存联盟官网图标",
-    message: promptMsg,
+    message: uncached.length
+      ? `将抓取 ${targets.length} 个尚未缓存官网图标的联盟，并保存到 Blob。`
+      : `将重新抓取全部 ${targets.length} 个联盟的官网图标并保存到 Blob。`,
     confirmText: "开始缓存"
   });
-  if (!confirmedUnions) return;
+  if (!confirmed) return;
 
+  const allBtns = [document.getElementById("btn-batch-cache-unions"), document.getElementById("btn-batch-cache-unions-pane")].filter(Boolean);
   const originalText = btn ? btn.textContent : "批量缓存图标";
-  const allBtns = [
-    document.getElementById("btn-batch-cache-unions"),
-    document.getElementById("btn-batch-cache-unions-pane")
-  ].filter(Boolean);
-
-  allBtns.forEach(b => {
-    b.disabled = true;
-    b.textContent = "准备中...";
-  });
-
-  const targets = isOnlyUncached ? uncachedList : currentUnions;
-  let successCount = 0;
-  let failCount = 0;
-  let processed = 0;
-  const total = targets.length;
-
-  const updateProgress = () => {
-    const text = `缓存中 (${processed}/${total})...`;
-    allBtns.forEach(b => { b.textContent = text; });
-  };
-  updateProgress();
-
-  const concurrency = 3;
-  let cursor = 0;
-
-  async function worker() {
-    while (cursor < targets.length) {
-      const idx = cursor++;
-      const union = targets[idx];
-      const targetUrl = union ? (union.officialUrl || union.url) : "";
-      if (!union || !targetUrl) {
-        processed++;
-        updateProgress();
-        continue;
-      }
-
-      try {
-        const res = await apiFetch("/api/favicon", {
-          method: "POST",
-          body: JSON.stringify({ url: targetUrl })
-        });
-        const data = await res.json();
-        if (res.ok && data.success && data.key) {
-          union.websiteIcon = data.key;
-          successCount++;
-        } else {
-          failCount++;
-        }
-      } catch {
-        failCount++;
-      } finally {
-        processed++;
-        updateProgress();
-      }
-    }
-  }
-
-  const workers = Array.from({ length: Math.min(concurrency, targets.length) }, () => worker());
-  await Promise.all(workers);
-
+  allBtns.forEach(b => { b.disabled = true; b.textContent = "缓存中..."; });
   try {
-    allBtns.forEach(b => { b.textContent = "保存中..."; });
-    const saveRes = await apiFetch("/api/admin/unions", {
-      method: "PUT",
-      body: JSON.stringify({ unions: currentUnions })
+    const res = await apiFetch("/api/admin/unions", {
+      method: "POST",
+      body: JSON.stringify({ action: "cache-icons", ids: targets.map(item => item.id) })
     });
-    const saveData = await saveRes.json();
-    if (saveRes.ok && saveData.success) {
-      showToast(`批量缓存完成：成功缓存 ${successCount} 个联盟官网图标${failCount > 0 ? `，失败 ${failCount} 个` : ""}`);
-      renderUnionsTable();
-    } else {
-      showToast("图标已抓取，但更新保存失败：" + (saveData.error || "未知错误"), "error");
-    }
+    const data = await res.json();
+    if (!res.ok || !data.success) throw new Error(data.error || "批量缓存失败");
+    clearClientPublicCache();
+    showToast(data.message || `已缓存 ${targets.length} 个联盟图标`);
+    await loadUnions();
   } catch (err) {
-    showToast("保存异常：" + err.message, "error");
+    showToast("批量缓存失败：" + err.message, "error");
   } finally {
-    allBtns.forEach(b => {
-      b.disabled = false;
-      b.textContent = originalText;
-    });
+    allBtns.forEach(b => { b.disabled = false; b.textContent = originalText; });
   }
 }
 
 // Upload Webmaster Avatar to Blob
 async function uploadAvatarToBlob(file) {
   if (!file) return;
-
   const btn = document.getElementById("link-avatar-file-label");
   if (btn) btn.textContent = "上传中...";
-
-  const formData = new FormData();
-  formData.append("file", file);
-  formData.append("category", "avatars");
-
   try {
-    const res = await fetch("/api/upload", {
-      method: "POST",
-      headers: { "Authorization": `Bearer ${adminToken}` },
-      body: formData
-    });
-    const data = await res.json();
-    if (res.ok && data.success) {
-      showToast("头像成功上传到 EdgeOne Blob！");
-      document.getElementById("link-avatar-val").value = data.key;
-      updateAvatarPreview();
-    } else {
-      showToast(data.error || "头像上传失败", "error");
-    }
+    const data = await uploadFileToBlob(file, "avatars");
+    showToast("头像成功上传到 EdgeOne Blob！");
+    document.getElementById("link-avatar-val").value = data.key;
+    updateAvatarPreview();
   } catch (err) {
-    showToast("上传异常：" + err.message, "error");
+    showToast(err.message || "头像上传失败", "error");
   } finally {
     if (btn) btn.textContent = "选择头像上传至 EdgeOne Blob";
   }
@@ -2301,27 +2043,13 @@ async function fetchUnionFaviconToBlob() {
 // Upload Union Website Favicon to Blob
 async function uploadUnionWebsiteIcon(file) {
   if (!file) return;
-
-  const formData = new FormData();
-  formData.append("file", file);
-  formData.append("category", "favicons");
-
   try {
-    const res = await fetch("/api/upload", {
-      method: "POST",
-      headers: { "Authorization": `Bearer ${adminToken}` },
-      body: formData
-    });
-    const data = await res.json();
-    if (res.ok && data.success) {
-      showToast("联盟网站图标已成功上传到 Blob！");
-      document.getElementById("union-website-icon").value = data.key;
-      updateUnionWebsiteIconPreview();
-    } else {
-      showToast(data.error || "图标上传失败", "error");
-    }
+    const data = await uploadFileToBlob(file, "favicons");
+    showToast("联盟网站图标已成功上传到 Blob！");
+    document.getElementById("union-website-icon").value = data.key;
+    updateUnionWebsiteIconPreview();
   } catch (err) {
-    showToast("上传异常：" + err.message, "error");
+    showToast(err.message || "图标上传失败", "error");
   }
 }
 
@@ -2357,31 +2085,13 @@ function updateUnionIconPreview() {
 // Upload Union Badge Icon to Blob (Light / Dark)
 async function uploadUnionIcon(file, theme = "light") {
   if (!file) return;
-
-  const formData = new FormData();
-  formData.append("file", file);
-  formData.append("category", `icons_${theme}`);
-
   try {
-    const res = await fetch("/api/upload", {
-      method: "POST",
-      headers: { "Authorization": `Bearer ${adminToken}` },
-      body: formData
-    });
-    const data = await res.json();
-    if (res.ok && data.success) {
-      showToast(`${theme === "light" ? "浅色" : "深色"}徽章图标已成功上传到 Blob！`);
-      if (theme === "light") {
-        document.getElementById("union-icon-light").value = data.key;
-      } else {
-        document.getElementById("union-icon-dark").value = data.key;
-      }
-      updateUnionIconPreview();
-    } else {
-      showToast(data.error || "图标上传失败", "error");
-    }
+    const data = await uploadFileToBlob(file, "icons");
+    showToast(`${theme === "light" ? "浅色" : "深色"}徽章图标已成功上传到 Blob！`);
+    document.getElementById(theme === "light" ? "union-icon-light" : "union-icon-dark").value = data.key;
+    updateUnionIconPreview();
   } catch (err) {
-    showToast("上传异常：" + err.message, "error");
+    showToast(err.message || "图标上传失败", "error");
   }
 }
 
@@ -2490,14 +2200,328 @@ function switchTab(tabName) {
   });
 }
 
-function escapeHtml(str) {
-  if (str === null || str === undefined) return "";
-  return String(str)
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#039;");
+
+
+// ==========================================================================
+// Account / 2FA / Passkey / User Management
+// ==========================================================================
+function renderTotpState(account) {
+  const status = document.getElementById("totp-status");
+  const setupArea = document.getElementById("totp-setup-area");
+  const enabledArea = document.getElementById("totp-enabled-area");
+  const setupBtn = document.getElementById("btn-setup-totp");
+  const enabled = Boolean(account?.totpEnabled);
+  if (status) status.textContent = enabled ? "两步验证已开启，登录时需要输入验证器动态验证码。" : "两步验证未开启。";
+  if (enabledArea) enabledArea.style.display = enabled ? "block" : "none";
+  if (setupBtn) setupBtn.style.display = enabled ? "none" : "inline-flex";
+  if (enabled && setupArea) setupArea.style.display = "none";
+}
+
+function renderPasskeys(passkeys) {
+  const container = document.getElementById("passkey-list");
+  if (!container) return;
+  if (!passkeys.length) {
+    container.innerHTML = `<div style="font-size:0.85rem;color:var(--text-muted);">尚未绑定 Passkey</div>`;
+    return;
+  }
+  container.innerHTML = passkeys.map((item) => `
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:0.75rem;padding:0.6rem 0.75rem;border:1px solid var(--border-color);border-radius:8px;">
+      <div>
+        <div style="font-weight:600;">${escapeHtml(item.name)}</div>
+        <div style="font-size:0.75rem;color:var(--text-muted);">${item.backedUp ? "已同步" : "单设备"}${item.lastUsedAt ? ` · 最近使用 ${new Date(item.lastUsedAt).toLocaleString()}` : ""}</div>
+      </div>
+      <button class="btn btn-danger btn-sm" onclick="deletePasskey('${escapeHtml(item.id)}')">删除</button>
+    </div>
+  `).join("");
+}
+
+function renderUsers(users) {
+  const container = document.getElementById("users-list");
+  if (!container) return;
+  if (!users.length) {
+    container.innerHTML = `<div style="font-size:0.85rem;color:var(--text-muted);">暂无账号</div>`;
+    return;
+  }
+  container.innerHTML = users.map((user) => `
+    <div style="display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap;padding:0.5rem;border:1px solid var(--border-color);border-radius:8px;">
+      <input id="user-name-${escapeHtml(user.id)}" class="form-input" style="max-width:220px;" value="${escapeHtml(user.username)}">
+      <span class="status-badge ${user.role === "admin" ? "status-active" : "status-hidden"}">${user.role === "admin" ? "管理员" : "普通用户"}</span>
+      <span style="font-size:0.75rem;color:var(--text-muted);">${user.totpEnabled ? "2FA 已开启" : "2FA 未开启"}</span>
+      <button class="btn btn-secondary btn-sm" onclick="saveUserName('${escapeHtml(user.id)}')">保存名称</button>
+      <button class="btn btn-secondary btn-sm" onclick="setUserRole('${escapeHtml(user.id)}','${user.role === "admin" ? "user" : "admin"}')">${user.role === "admin" ? "降为普通用户" : "提升为管理员"}</button>
+    </div>
+  `).join("");
+}
+
+async function loadAccountData() {
+  try {
+    const res = await apiFetch("/api/admin/account");
+    if (!res.ok) return;
+    const data = await res.json();
+    if (data.account) {
+      currentAccount = data.account;
+      const usernameEl = document.getElementById("account-username");
+      if (usernameEl) usernameEl.value = data.account.username || "";
+      const roleLabel = document.getElementById("account-role-label");
+      if (roleLabel) {
+        roleLabel.textContent = data.account.role === "admin"
+          ? "当前角色：管理员"
+          : "当前角色：普通用户（仅可管理自己的账号，等待管理员提权）";
+      }
+      renderTotpState(data.account);
+    }
+    renderPasskeys(data.passkeys || []);
+    if (Array.isArray(data.users)) renderUsers(data.users);
+  } catch (err) {
+    console.warn("加载账号信息失败:", err);
+  }
+}
+
+async function accountAction(payload) {
+  const res = await apiFetch("/api/admin/account", {
+    method: "POST",
+    body: JSON.stringify(payload)
+  });
+  const data = await res.json();
+  if (!res.ok || !data.success) throw new Error(data.error || "操作失败");
+  return data;
+}
+
+async function saveUsername() {
+  const username = document.getElementById("account-username")?.value.trim() || "";
+  try {
+    await accountAction({ action: "change-username", username });
+    showToast("账号名已更新");
+    loadAccountData();
+  } catch (err) {
+    showToast(err.message, "error");
+  }
+}
+
+async function setupTotp() {
+  try {
+    const data = await accountAction({ action: "totp-setup" });
+    const area = document.getElementById("totp-setup-area");
+    const qr = document.getElementById("totp-qr");
+    const secret = document.getElementById("totp-secret");
+    if (qr) qr.src = data.qrDataUrl;
+    if (secret) secret.textContent = data.secret;
+    if (area) area.style.display = "block";
+    const setupBtn = document.getElementById("btn-setup-totp");
+    if (setupBtn) setupBtn.style.display = "none";
+    const codeInput = document.getElementById("totp-enable-code");
+    if (codeInput) { codeInput.value = ""; codeInput.focus(); }
+  } catch (err) {
+    showToast(err.message, "error");
+  }
+}
+
+async function enableTotp() {
+  const code = document.getElementById("totp-enable-code")?.value.trim() || "";
+  try {
+    await accountAction({ action: "totp-enable", code });
+    showToast("两步验证已开启");
+    loadAccountData();
+  } catch (err) {
+    showToast(err.message, "error");
+  }
+}
+
+async function disableTotp() {
+  const code = document.getElementById("totp-disable-code")?.value.trim() || "";
+  try {
+    await accountAction({ action: "totp-disable", code });
+    showToast("两步验证已关闭");
+    loadAccountData();
+  } catch (err) {
+    showToast(err.message, "error");
+  }
+}
+
+async function addPasskey() {
+  if (!window.SimpleWebAuthnBrowser) {
+    showToast("当前浏览器不支持 Passkey", "error");
+    return;
+  }
+  const nameInput = document.getElementById("passkey-name");
+  const name = nameInput ? nameInput.value.trim() : "";
+  try {
+    const opt = await accountAction({ action: "passkey-register-options" });
+    const response = await window.SimpleWebAuthnBrowser.startRegistration({
+      optionsJSON: opt.options
+    });
+    await accountAction({
+      action: "passkey-register-verify",
+      challengeToken: opt.challengeToken,
+      response,
+      name
+    });
+    showToast("Passkey 添加成功");
+    if (nameInput) nameInput.value = "";
+    loadAccountData();
+  } catch (err) {
+    showToast(err.message || "Passkey 添加失败", "error");
+  }
+}
+
+async function deletePasskey(id) {
+  const confirmed = await showConfirm({
+    title: "删除 Passkey",
+    message: "确定要删除这个 Passkey 吗？",
+    confirmText: "删除",
+    isDanger: true
+  });
+  if (!confirmed) return;
+  try {
+    await accountAction({ action: "passkey-delete", id });
+    showToast("Passkey 已删除");
+    loadAccountData();
+  } catch (err) {
+    showToast(err.message, "error");
+  }
+}
+
+async function saveUserName(id) {
+  const input = document.getElementById(`user-name-${id}`);
+  const username = input ? input.value.trim() : "";
+  try {
+    await accountAction({ action: "update-user", id, username });
+    showToast("账号名已更新");
+    loadAccountData();
+  } catch (err) {
+    showToast(err.message, "error");
+  }
+}
+
+async function setUserRole(id, role) {
+  const confirmed = await showConfirm({
+    title: role === "admin" ? "提升为管理员" : "降为普通用户",
+    message: role === "admin" ? "确定将该账号提升为管理员吗？" : "确定将该账号降为普通用户吗？",
+    confirmText: "确定",
+    isDanger: role !== "admin"
+  });
+  if (!confirmed) return;
+  try {
+    await accountAction({ action: "update-user", id, role });
+    showToast("账号角色已更新");
+    if (currentAccount && id === currentAccount.id) await checkAuth();
+    else loadAccountData();
+  } catch (err) {
+    showToast(err.message, "error");
+  }
+}
+
+async function readApiResponse(res, fallbackMessage) {
+  const text = await res.text();
+  let data = null;
+  try {
+    data = text ? JSON.parse(text) : {};
+  } catch {
+    const snippet = text.replace(/\s+/g, " ").slice(0, 120);
+    throw new Error(`${fallbackMessage}（HTTP ${res.status}${snippet ? `：${snippet}` : ""}）`);
+  }
+  if (!res.ok || !data.success) {
+    throw new Error(data.error || `${fallbackMessage}（HTTP ${res.status}）`);
+  }
+  return data;
+}
+
+async function callStorageCleanup(scope, action) {
+  if (scope === "kv") {
+    const res = await fetch("/api/cache-cleanup", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Authorization": `Bearer ${adminToken}`
+      },
+      body: JSON.stringify({ action })
+    });
+    return readApiResponse(res, "KV 清理失败");
+  }
+  const res = await apiFetch("/api/admin/cleanup", {
+    method: "POST",
+    body: JSON.stringify({ action })
+  });
+  return readApiResponse(res, "存储清理失败");
+}
+
+async function runStorageCleanup() {
+  const btn = document.getElementById("btn-cleanup-storage");
+  const resultEl = document.getElementById("cleanup-result");
+  const originalText = btn ? btn.textContent : "";
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "扫描中...";
+  }
+  if (resultEl) {
+    resultEl.style.display = "block";
+    resultEl.textContent = "正在扫描未引用的 Blob / KV / PostgreSQL 内容...";
+  }
+  try {
+    const [mainResult, kvResult] = await Promise.allSettled([
+      callStorageCleanup("main", "scan"),
+      callStorageCleanup("kv", "scan")
+    ]);
+    if (mainResult.status === "rejected" && kvResult.status === "rejected") {
+      throw new Error(mainResult.reason?.message || kvResult.reason?.message || "扫描失败");
+    }
+
+    const lines = [];
+    if (mainResult.status === "fulfilled") {
+      const data = mainResult.value;
+      lines.push(`Blob 未引用文件：${data.blob?.count || 0} 个`);
+      if (data.blob?.keys?.length) lines.push(`  示例：${data.blob.keys.slice(0, 5).join("、")}`);
+      lines.push(`PostgreSQL 孤立记录：link_health ${data.pg?.health || 0} 条，passkeys ${data.pg?.passkeys || 0} 条`);
+    } else {
+      lines.push(`Blob / PostgreSQL 扫描失败：${mainResult.reason?.message || "未知错误"}`);
+    }
+    if (kvResult.status === "fulfilled") {
+      const data = kvResult.value;
+      lines.push(`KV 未引用键：${data.count || 0} 个`);
+      if (data.keys?.length) lines.push(`  示例：${data.keys.slice(0, 5).join("、")}`);
+    } else {
+      lines.push(`KV 扫描失败：${kvResult.reason?.message || "未知错误"}`);
+    }
+
+    const summary = lines.join("\n");
+    if (resultEl) resultEl.textContent = summary;
+    const confirmed = await showConfirm({
+      title: "清理未引用存储内容",
+      message: `${summary}\n\n确定执行清理吗？`,
+      confirmText: "开始清理",
+      isDanger: true
+    });
+    if (!confirmed) return;
+
+    if (btn) btn.textContent = "清理中...";
+    const cleanupLines = [];
+    if (mainResult.status === "fulfilled") {
+      const data = await callStorageCleanup("main", "cleanup");
+      cleanupLines.push(`已删除 Blob 文件 ${data.blob?.deleted || 0} 个`);
+      cleanupLines.push(`已清理 PostgreSQL：link_health ${data.pg?.health || 0} 条，passkeys ${data.pg?.passkeys || 0} 条`);
+    }
+    if (kvResult.status === "fulfilled") {
+      const data = await callStorageCleanup("kv", "cleanup");
+      cleanupLines.push(`已删除 KV 键 ${data.deleted || 0} 个`);
+      if (data.errors?.length) {
+        cleanupLines.push(`KV 删除失败：${data.errors.map((item) => `${item.key || "未知键"}（${item.error || "未知错误"}）`).join("、")}`);
+      }
+    }
+    const finalText = cleanupLines.join("\n");
+    if (resultEl) resultEl.textContent = finalText;
+    showToast("存储清理完成");
+  } catch (err) {
+    if (resultEl) {
+      resultEl.style.display = "block";
+      resultEl.textContent = "清理失败：" + (err.message || "未知错误");
+    }
+    showToast("清理失败：" + (err.message || "未知错误"), "error");
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = originalText;
+    }
+  }
 }
 
 // DOM Setup
@@ -2512,6 +2536,10 @@ document.addEventListener("DOMContentLoaded", () => {
   // Login form
   const loginForm = document.getElementById("login-form");
   if (loginForm) loginForm.addEventListener("submit", handleLogin);
+  const passkeyBtn = document.getElementById("admin-passkey-btn");
+  if (passkeyBtn) passkeyBtn.addEventListener("click", handleAdminPasskeyLogin);
+  const registerToggle = document.getElementById("admin-register-toggle");
+  if (registerToggle) registerToggle.addEventListener("click", () => setAdminLoginMode(!adminRegisterMode));
 
   // Logout button
   const logoutBtn = document.getElementById("btn-logout");
@@ -2675,6 +2703,9 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
+  const cleanupBtn = document.getElementById("btn-cleanup-storage");
+  if (cleanupBtn) cleanupBtn.addEventListener("click", runStorageCleanup);
+
   const passwordForm = document.getElementById("password-form");
   if (passwordForm) passwordForm.addEventListener("submit", handleChangePassword);
 
@@ -2754,6 +2785,18 @@ document.addEventListener("DOMContentLoaded", () => {
   const batchUnionsPaneBtn = document.getElementById("btn-batch-cache-unions-pane");
   if (batchUnionsPaneBtn) batchUnionsPaneBtn.addEventListener("click", (e) => batchCacheUnionsFavicons(e.currentTarget));
 
+  // Account actions
+  const saveUsernameBtn = document.getElementById("btn-save-username");
+  if (saveUsernameBtn) saveUsernameBtn.addEventListener("click", saveUsername);
+  const setupTotpBtn = document.getElementById("btn-setup-totp");
+  if (setupTotpBtn) setupTotpBtn.addEventListener("click", setupTotp);
+  const enableTotpBtn = document.getElementById("btn-enable-totp");
+  if (enableTotpBtn) enableTotpBtn.addEventListener("click", enableTotp);
+  const disableTotpBtn = document.getElementById("btn-disable-totp");
+  if (disableTotpBtn) disableTotpBtn.addEventListener("click", disableTotp);
+  const addPasskeyBtn = document.getElementById("btn-add-passkey");
+  if (addPasskeyBtn) addPasskeyBtn.addEventListener("click", addPasskey);
+
   // 6. Admin Search Listeners (Links & Unions)
   const searchLinksInput = document.getElementById("search-links-input");
   const searchLinksClear = document.getElementById("search-links-clear");
@@ -2763,7 +2806,8 @@ document.addEventListener("DOMContentLoaded", () => {
       if (searchLinksClear) {
         searchLinksClear.style.display = searchLinksQuery ? "flex" : "none";
       }
-      renderLinksTable();
+      clearTimeout(searchLinksTimer);
+      searchLinksTimer = setTimeout(loadLinks, 200);
     });
 
     searchLinksInput.addEventListener("keydown", (e) => {
@@ -2771,7 +2815,7 @@ document.addEventListener("DOMContentLoaded", () => {
         searchLinksInput.value = "";
         searchLinksQuery = "";
         if (searchLinksClear) searchLinksClear.style.display = "none";
-        renderLinksTable();
+        loadLinks();
       }
     });
   }
@@ -2782,7 +2826,7 @@ document.addEventListener("DOMContentLoaded", () => {
       searchLinksQuery = "";
       searchLinksClear.style.display = "none";
       searchLinksInput.focus();
-      renderLinksTable();
+      loadLinks();
     });
   }
 
@@ -2794,7 +2838,8 @@ document.addEventListener("DOMContentLoaded", () => {
       if (searchUnionsClear) {
         searchUnionsClear.style.display = searchUnionsQuery ? "flex" : "none";
       }
-      renderUnionsTable();
+      clearTimeout(searchUnionsTimer);
+      searchUnionsTimer = setTimeout(loadUnions, 200);
     });
 
     searchUnionsInput.addEventListener("keydown", (e) => {
@@ -2802,7 +2847,7 @@ document.addEventListener("DOMContentLoaded", () => {
         searchUnionsInput.value = "";
         searchUnionsQuery = "";
         if (searchUnionsClear) searchUnionsClear.style.display = "none";
-        renderUnionsTable();
+        loadUnions();
       }
     });
   }
@@ -2813,7 +2858,7 @@ document.addEventListener("DOMContentLoaded", () => {
       searchUnionsQuery = "";
       searchUnionsClear.style.display = "none";
       searchUnionsInput.focus();
-      renderUnionsTable();
+      loadUnions();
     });
   }
 });

@@ -1,4 +1,9 @@
 {
+  "integrations": {
+    "postgres": {
+      "migrations": "db/migrations"
+    }
+  },
   "headers": [
     {
       "source": "/api/*",
@@ -9,7 +14,7 @@
         },
         {
           "key": "Access-Control-Allow-Methods",
-          "value": "GET, HEAD, OPTIONS, POST"
+          "value": "GET, HEAD, OPTIONS, POST, PUT, DELETE"
         },
         {
           "key": "Access-Control-Allow-Headers",
